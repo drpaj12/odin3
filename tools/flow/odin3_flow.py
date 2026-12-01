@@ -772,6 +772,16 @@ def timing_step(args: FlowArgs, top: str, blif: Path, run_dir: Path, result: Flo
     result.steps.append(StepResult("timing", ok, log, time.monotonic() - start))
 
 
+def hard_block_arch(args: FlowArgs) -> Path | None:
+    """The architecture the odin3 step reads its hard blocks from (``read_arch``), or None for
+    ``lib/vtr.o3lib``: ``--arch`` when it is not one of the archs that file describes (k6_frac,
+    EArch), as the vtr-qor legs choose (``qor_legs.imports_arch``). Without this an ``--arch``
+    that has no ``adder`` model (k6_N10_40nm) still got hard adders, and VPR refused the BLIF."""
+    if args.arch is None or not qor_legs.imports_arch(args.arch.stem):
+        return None
+    return args.arch
+
+
 def vtr_steps(args: FlowArgs, top: str, result: FlowResult) -> Path | None:
     """Target ``vtr``: the odin3 step, then VPR when asked. The BLIF, or None on a failure."""
     step_dir = args.out / "odin3"
@@ -779,7 +789,7 @@ def vtr_steps(args: FlowArgs, top: str, result: FlowResult) -> Path | None:
     k = lut_k(args, vtr_root, step_dir / "k.log")
     blif = step_dir / f"{top}.blif"
     design = " ".join(quote(d) for d in relative_designs(args.designs))
-    script = qor_legs.odin3_script("O", design, quote(blif), k, "short")
+    script = qor_legs.odin3_script("O", design, quote(blif), k, "short", hard_block_arch(args))
     if args.prov:
         script = prov_script(script, k)
     # a depth that resolves above 0 makes write_blif use hash names and write the map by itself

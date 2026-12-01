@@ -346,6 +346,18 @@ class TristateHook(FlowCase):
         self.assertEqual(code, 1, out + err)
 
 
+class HardBlockArch(unittest.TestCase):
+    """--arch decides where the odin3 step's hard blocks come from (read_arch or lib/vtr.o3lib)."""
+
+    def test_choice(self) -> None:
+        cases = {"/a/k6_N10_40nm.xml": True, "/a/k4_N4_90nm.xml": True,
+                 "/a/k6_frac_N10_frac_chain_mem32K_40nm.xml": False, "/a/EArch.xml": False}
+        for arch, imports in cases.items():
+            a = mock.Mock(arch=Path(arch))
+            self.assertEqual(flow.hard_block_arch(a), Path(arch) if imports else None, arch)
+        self.assertIsNone(flow.hard_block_arch(mock.Mock(arch=None)))
+
+
 class Luts(unittest.TestCase):
     def test_luts_count_only_nontrivial_names(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
