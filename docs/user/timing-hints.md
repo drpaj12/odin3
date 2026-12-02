@@ -107,3 +107,6 @@ abc: timing hints (hints.tsv): 35 of 35 cell hints match a gate of the design, 0
 Other passes can use the same table (`odin3_hints_of(design)`): `opt_share` and `opt_muxtree` (do not
 share a critical cell), `partial_map` and `lower` (pick the faster form for a critical cell). They are
 not implemented yet; the spec names each hook point.
+
+The slack wall (`--walls`, with seeds from `--hint-seeds`) measures how many paths are nearly as slow as the
+critical one in the same pass-1 runs: {doc}`slack-walls`.

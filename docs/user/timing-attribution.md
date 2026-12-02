@@ -265,3 +265,6 @@ map.
   its output, a pad its port) and no atom was unmatched.
 - The attribution needs the VPR run that routed the BLIF in the flow directory. The flow directory must have
   been made with `--timing-attr`.
+
+To count how many endpoints are nearly as slow as the critical path, and the HDL words they come from, see
+{doc}`slack-walls` (`odin3-flow --walls`).

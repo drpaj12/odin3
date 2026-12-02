@@ -5,6 +5,7 @@ section 2.1).
         [--family NAME] [--vpr | --no-vpr] [--analysis] [--prov] [--prov-cut] [--prov-level L]
         [--prov-budget SIZE] [--timing-attr] [--timing-paths N] [--timing-legacy]
         [--hints FILE | --two-pass [--hint-seeds N] [--hint-cut exact|all] [--hint-max-cells N]]
+        [--walls [--walls-paths N] [--walls-seeds N] [--walls-seed-width fixed|search]]
         [--odin3 PATH] [--out DIR]
         [--target silicon --tools DIR --pdk DIR --steps a,b --clock PORT]
 
@@ -38,6 +39,8 @@ import prov_steps
 import qor_legs
 import qor_parse
 import timing_attr
+import walls
+import walls_flow
 from qor_heavy import HeavyError
 
 HERE = Path(__file__).resolve().parent
@@ -94,6 +97,10 @@ class FlowArgs:
     hint_seeds: int = 1  # --hint-seeds N: hints from the worst over VPR seeds 1..N
     hint_cut: str = "exact"  # --hint-cut exact|all
     hint_max_cells: int = 8  # --hint-max-cells N (0: no limit)
+    walls: bool = False  # --walls: the slack wall of the routed run(s) (docs/user/slack-walls.md)
+    walls_paths: int = walls_flow.DEFAULT_PATHS  # --walls-paths N: setup paths VPR reports
+    walls_seeds: int = 1  # --walls-seeds N: VPR runs for the wall over seeds (seeds 1..N)
+    walls_seed_width: str = "fixed"  # --walls-seed-width: seeds 2..N at seed 1's W, or searched
 
 
 @dataclass(frozen=True)
@@ -548,9 +555,11 @@ def vpr_run(args: FlowArgs, vtr_root: Path, arch: Path, k: int, blif: Path, job_
     argv = [*cmd.argv, "--route_chan_width", str(width)] if width is not None else list(cmd.argv)
     if args.keep_results:  # odin3-prov-post reads the packed netlist and the placement
         argv = [a for a in argv if a != "-delete_result_files"]
-    if args.timing_attr and args.timing_paths != VPR_DEFAULT_PATHS:
-        argv += ["--timing_report_npaths", str(args.timing_paths)]
-    if args.net_timing:
+    npaths = max(args.timing_paths if args.timing_attr else VPR_DEFAULT_PATHS,
+                 args.walls_paths if args.walls else VPR_DEFAULT_PATHS)
+    if npaths != VPR_DEFAULT_PATHS:
+        argv += ["--timing_report_npaths", str(npaths)]
+    if args.net_timing or args.walls:
         argv += ["--generate_net_timing_report", "on"]
     if args.vpr_seed:
         argv += ["--seed", str(args.vpr_seed)]
@@ -574,10 +583,13 @@ def promote_retry_run(job_dir: Path, retry: dict[str, int], result: FlowResult) 
           f"one is {failed.name}")
 
 
-def vpr_seed_run(args: FlowArgs, blif: Path, job_dir: Path) -> tuple[Path | None, float | None]:
-    """One more VPR run of ``blif`` with ``args.vpr_seed`` (``--two-pass`` with ``--hint-seeds N``).
-    It follows the procedure of seed 1 (``vpr_step``: minimum width, relaxed-width route, route
-    retries) in ``job_dir / "vpr"``. Returns its run directory and routed CPD in ns, None where
+def vpr_seed_run(args: FlowArgs, blif: Path, job_dir: Path, width: int | None = None
+                 ) -> tuple[Path | None, float | None]:
+    """One more VPR run of ``blif`` with ``args.vpr_seed`` (``--two-pass`` with ``--hint-seeds N``,
+    ``--walls-seeds N``). Without ``width`` it follows the procedure of seed 1 (``vpr_step``:
+    minimum width, relaxed-width route, route retries); with ``width`` it packs, places and
+    routes once at that fixed channel width (``--route_chan_width``), no search, no retries. The
+    run is in ``job_dir / "vpr"``. Returns its run directory and routed CPD in ns, None where
     it failed. ``args.net_timing`` must be set for the net timing report to be written."""
     vtr_root = vtr_root_from_env()
     if vtr_root is None:
@@ -585,15 +597,28 @@ def vpr_seed_run(args: FlowArgs, blif: Path, job_dir: Path) -> tuple[Path | None
     job_dir.mkdir(parents=True, exist_ok=True)
     k = lut_k(args, vtr_root, job_dir / "k.log")
     scratch = FlowResult(ok=False)
-    vpr_step(dataclasses.replace(args, out=job_dir), blif, k, scratch)
+    vpr_step(dataclasses.replace(args, out=job_dir), blif, k, scratch, width)
     cpd = scratch.summary.get("crit_path_ns")
     if scratch.vpr_run_dir is None or not isinstance(cpd, (int, float)):
         return None, None
     return scratch.vpr_run_dir, float(cpd)
 
 
-def vpr_step(args: FlowArgs, blif: Path, k: int, result: FlowResult) -> None:
-    """Pack, place and route ``blif`` at the minimum channel width with vtr-qor's options.
+def fill_from_vpr_log(vpr_out: Path, result: FlowResult) -> None:
+    """A fixed-width run reports its route under the min-width columns of VTR's parse, so the
+    critical-path figures that are missing come from the VPR log."""
+    text = vpr_out.read_text(errors="replace")
+    cpd, wirelength = _FINAL_CPD.findall(text), _TOTAL_WL.findall(text)
+    if result.summary.get("crit_path_ns") is None and cpd:
+        result.summary["crit_path_ns"] = float(cpd[-1])
+    if result.summary.get("wirelength") is None and wirelength:
+        result.summary["wirelength"] = int(wirelength[-1])
+
+
+def vpr_step(args: FlowArgs, blif: Path, k: int, result: FlowResult, width: int | None = None
+             ) -> None:
+    """Pack, place and route ``blif`` at the minimum channel width with vtr-qor's options. With
+    ``width`` there is no search: one run at that fixed channel width, and no retries.
 
     VTR routes once at 1.3 x the minimum width, and on a tiny device that width can be
     unroutable while its neighbours route. When the search finished and only that final route
@@ -603,10 +628,12 @@ def vpr_step(args: FlowArgs, blif: Path, k: int, result: FlowResult) -> None:
         raise UsageError("--vpr needs VTR_ROOT")
     arch = args.arch or qor_legs.arch_xml_path(vtr_root, DEFAULT_ARCH)
     job_dir = args.out / "vpr"
-    ctx, step, started = vpr_run(args, vtr_root, arch, k, blif, job_dir, None)
+    ctx, step, started = vpr_run(args, vtr_root, arch, k, blif, job_dir, width)
     result.steps.append(step)
     result.runs.append(step)
     retry: dict[str, int] | None = None
+    if not step.ok and width is not None:
+        return
     if not step.ok:
         failure = route_failure(job_dir / "run")
         if failure is None:
@@ -647,15 +674,9 @@ def vpr_step(args: FlowArgs, blif: Path, k: int, result: FlowResult) -> None:
         step.log.write_text(f"{step.log.read_text()}\nsummary: {exc}\n")
         result.steps[-1] = StepResult("vpr", False, step.log, step.seconds)
         return
+    if retry is not None or width is not None:
+        fill_from_vpr_log(ctx.job_dir / "run" / "vpr.out", result)
     if retry is not None:
-        # A fixed-width run reports its route under the min-width columns of VTR's parse, so the
-        # critical-path figures come from the VPR log.
-        text = (ctx.job_dir / "run" / "vpr.out").read_text(errors="replace")
-        cpd, wirelength = _FINAL_CPD.findall(text), _TOTAL_WL.findall(text)
-        if result.summary.get("crit_path_ns") is None and cpd:
-            result.summary["crit_path_ns"] = float(cpd[-1])
-        if result.summary.get("wirelength") is None and wirelength:
-            result.summary["wirelength"] = int(wirelength[-1])
         result.summary["min_chan_width"] = retry["min_chan_width"]
         result.summary["route_retry"] = retry
         if args.keep_results:
@@ -772,6 +793,62 @@ def timing_step(args: FlowArgs, top: str, blif: Path, run_dir: Path, result: Flo
     result.steps.append(StepResult("timing", ok, log, time.monotonic() - start))
 
 
+def seed_width(args: FlowArgs, seed1_dir: Path) -> int | None:
+    """The channel width seeds 2..N route at: the width seed 1 routed at (its relaxed width, or
+    the wider one of a route retry; read from its VPR log) with ``--walls-seed-width fixed``,
+    None (each seed searches its own) with ``search``. A fixed run that cannot read seed 1's
+    width is an error."""
+    if args.walls_seed_width != "fixed" or args.walls_seeds < 2:
+        return None
+    width = walls_flow.run_width(seed1_dir)
+    if width is None:
+        raise walls.WallError(f"cannot read the channel width of seed 1 from {seed1_dir}"
+                              f"/vpr.crit_path.out or vpr.out (use --walls-seed-width search)")
+    return width
+
+
+def walls_step(args: FlowArgs, blif: Path, result: FlowResult) -> None:
+    """The slack wall of the routed run (and of seeds 2..N with ``--walls-seeds N``): writes
+    ``walls/`` (docs/user/slack-walls.md) and puts the wall in ``summary.json``. A failure is a
+    failed step."""
+    start = time.monotonic()
+    wdir = args.out / walls_flow.DIR_NAME
+    wdir.mkdir(parents=True, exist_ok=True)
+    log = wdir / "walls.log"
+    try:
+        if result.vpr_run_dir is None:
+            raise walls.WallError("VPR left no routed run")
+        lines = []
+        names = map_path(blif)
+        if not (args.timing_legacy or args.prov_level == "0") and not names.is_file():
+            lines.append(f"WARNING: --walls found no name map ({names.name}): every endpoint "
+                         f"counts as its own unmapped word")
+        dirs = [result.vpr_run_dir]
+        failed: list[dict[str, object]] = []
+        width = seed_width(args, result.vpr_run_dir)
+        for seed in range(2, args.walls_seeds + 1):
+            seed_args = dataclasses.replace(args, vpr_seed=seed, net_timing=True)
+            run_dir, _ = vpr_seed_run(seed_args, blif, args.out / f"vpr-seed{seed}", width)
+            if run_dir is None:
+                reason = "did not route" + (f" at W={width}" if width is not None else "")
+                failed.append({"seed": seed, "W": width, "reason": reason})
+                lines.append(f"WARNING: --walls: VPR seed {seed} {reason}: left out of the "
+                             f"seeds statistics")
+                continue
+            dirs.append(run_dir)
+        record = walls_flow.run_walls(args.out, blif, names, dirs, args.walls_paths,
+                                      args.walls_seed_width, failed)
+        result.summary["walls"] = walls_flow.summary_of(record)
+        for line in lines:
+            print(line, file=sys.stderr)
+        log.write_text("\n".join([*lines, "ok", ""]))
+        ok = True
+    except (walls.WallError, OSError, ValueError) as exc:
+        log.write_text(f"{exc}\n")
+        ok = False
+    result.steps.append(StepResult("walls", ok, log, time.monotonic() - start))
+
+
 def hard_block_arch(args: FlowArgs) -> Path | None:
     """The architecture the odin3 step reads its hard blocks from (``read_arch``), or None for
     ``lib/vtr.o3lib``: ``--arch`` when it is not one of the archs that file describes (k6_frac,
@@ -780,6 +857,16 @@ def hard_block_arch(args: FlowArgs) -> Path | None:
     if args.arch is None or not qor_legs.imports_arch(args.arch.stem):
         return None
     return args.arch
+
+
+def vpr_followups(args: FlowArgs, top: str, blif: Path, k: int, result: FlowResult) -> None:
+    """VPR, then the timing attribution and the slack wall when asked for."""
+    vpr_step(args, blif, k, result)
+    vpr_ok = result.steps[-1].ok
+    if args.timing_attr and vpr_ok and result.vpr_run_dir is not None:
+        timing_step(args, top, blif, result.vpr_run_dir, result)
+    if args.walls and vpr_ok:
+        walls_step(args, blif, result)
 
 
 def vtr_steps(args: FlowArgs, top: str, result: FlowResult) -> Path | None:
@@ -826,9 +913,7 @@ def vtr_steps(args: FlowArgs, top: str, result: FlowResult) -> Path | None:
         if not result.steps[-1].ok:
             return None
     if args.vpr:
-        vpr_step(args, blif, k, result)
-        if args.timing_attr and result.steps[-1].ok and result.vpr_run_dir is not None:
-            timing_step(args, top, blif, result.vpr_run_dir, result)
+        vpr_followups(args, top, blif, k, result)
     steps = args.prov or (names and depth == 4)  # the step files are depth 4 (or --prov)
     over = None if args.prov or not steps else steps_over_budget(step.log, args.prov_budget)
     if over is not None:
@@ -926,9 +1011,35 @@ def check_hint_args(args: FlowArgs) -> None:
         raise UsageError("--two-pass needs VPR (--vpr, VTR_ROOT): pass 1 goes to routing")
     if args.two_pass and args.hints is not None:
         raise UsageError("--two-pass writes its own hint file: not with --hints")
+    if args.walls and (args.target != "vtr" or not args.vpr):
+        raise UsageError("--walls needs --target vtr and VPR (--vpr, VTR_ROOT)")
+    if args.walls_paths < 1 or args.walls_seeds < 1:
+        raise UsageError("--walls-paths and --walls-seeds need a positive number")
     if args.two_pass and (args.prov or args.timing_attr):
         raise UsageError("--two-pass sets the provenance depth itself: not with --prov or "
                          "--timing-attr")
+    for warning in walls_warnings(args):
+        print(warning, file=sys.stderr)
+
+
+def walls_warnings(args: FlowArgs) -> list[str]:
+    """WARNING lines for walls options that do nothing or run degraded."""
+    out: list[str] = []
+    if not args.walls:
+        if args.walls_seeds > 1:
+            out.append("WARNING: --walls-seeds is ignored without --walls")
+        if args.walls_paths != walls_flow.DEFAULT_PATHS:
+            out.append("WARNING: --walls-paths is ignored without --walls")
+        return out
+    if args.walls_seeds > 1 and args.two_pass:
+        out.append(f"WARNING: --walls-seeds is ignored with --two-pass: the seeds are "
+                   f"--hint-seeds ({args.hint_seeds})")
+    if args.timing_legacy or args.prov_level == "0":
+        which = "--timing-legacy" if args.timing_legacy else "--prov-level 0"
+        out.append(f"WARNING: --walls with {which} has no name map: every endpoint counts as "
+                   f"its own unmapped word, the word statistics (words, bits per word, "
+                   f"bit-symmetric share) are not meaningful")
+    return out
 
 
 def run_flow(args: FlowArgs) -> FlowResult:
@@ -1101,6 +1212,22 @@ def parse_args(argv: Sequence[str]) -> FlowArgs:
     ap.add_argument("--hint-max-cells", type=int, default=8, metavar="N",
                     help="with --two-pass: skip a LUT whose cut covers more than N word cells "
                          "(default 8; 0: no limit)")
+    ap.add_argument("--walls", action=argparse.BooleanOptionalAction, default=False,
+                    help="the slack wall of the routed run: how many endpoints sit within 1, 2, "
+                         "5 and 10 %% of the critical path delay, their HDL words, the exact "
+                         "break size; writes walls/ and the key walls of summary.json "
+                         "(docs/user/slack-walls.md); needs VPR; implies --prov")
+    ap.add_argument("--walls-paths", type=int, default=walls_flow.DEFAULT_PATHS, metavar="N",
+                    help="with --walls: setup paths VPR reports (--timing_report_npaths; default "
+                         "%(default)s, more than any design here has endpoints)")
+    ap.add_argument("--walls-seed-width", choices=("fixed", "search"), default="fixed",
+                    help="with --walls-seeds N: seeds 2..N route at the channel width seed 1 "
+                         "routed at (fixed, default; no search) or each search their own "
+                         "minimum width (search)")
+    ap.add_argument("--walls-seeds", type=int, default=1, metavar="N",
+                    help="with --walls: VPR runs for seeds 1..N (extra runs of the same BLIF) "
+                         "for the wall over seeds; from N = 10 also balls, rho and cruciality "
+                         "(20 recommended). With --two-pass the seeds are --hint-seeds")
     ap.add_argument("--odin3", type=Path, default=None,
                     help="odin3 binary (default: odin3 on PATH, else build/release/odin3)")
     ap.add_argument("--out", type=Path, help="output directory (default: odin3_out/<top>)")
@@ -1145,7 +1272,8 @@ def parse_args(argv: Sequence[str]) -> FlowArgs:
         ap.error("--hint-seeds needs a positive number")
     arch = ns.arch.resolve() if ns.arch else None
     attr = ns.timing_attr or ns.timing_paths is not None
-    prov = ns.prov or (attr and not ns.timing_legacy)
+    walls_prov = ns.walls and not ns.two_pass and not ns.prov_level and not ns.prov_budget
+    prov = ns.prov or ((attr or walls_prov) and not ns.timing_legacy)
     if prov:  # an explicit older option wins: --prov (also from --timing-attr) runs as before
         ns.prov_level, ns.prov_budget = prov_depth_ignored(ns.prov_level, ns.prov_budget)
     paths = ns.timing_paths if ns.timing_paths is not None else VPR_DEFAULT_PATHS
@@ -1158,7 +1286,9 @@ def parse_args(argv: Sequence[str]) -> FlowArgs:
                     ns.strict_tristate, ns.prov_cut, ns.prov_level, ns.prov_budget,
                     ns.hints.resolve() if ns.hints else None, two_pass=ns.two_pass,
                     hint_seeds=ns.hint_seeds, hint_cut=ns.hint_cut,
-                    hint_max_cells=ns.hint_max_cells)
+                    hint_max_cells=ns.hint_max_cells, walls=ns.walls,
+                    walls_paths=ns.walls_paths, walls_seeds=ns.walls_seeds,
+                    walls_seed_width=ns.walls_seed_width)
 
 
 def prov_depth_ignored(level: str, budget: str) -> tuple[str, str]:

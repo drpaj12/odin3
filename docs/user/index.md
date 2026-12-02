@@ -38,6 +38,7 @@ Version 1.6.1 plus `main`, C ABI 7. Everything below is on `main` with tests; th
   rule), ABC, LPM, `unmap` ({doc}`passes`).
 - Provenance at every granularity ({doc}`provenance`), written as step files at every stage ({doc}`provenance-files`).
 - Timing hints: a two-pass flow that feeds routed timing back to the passes, `abc` first ({doc}`timing-hints`).
+- Slack walls and critical balls: how many endpoints are nearly as slow as the slowest, their HDL words, the exact break size, and (over VPR seeds) the groups of LUTs that stay near-critical; `odin3-flow --walls` ({doc}`slack-walls`).
 - Silicon flow: Odin III to a routed SKY130 layout and back, no Yosys ({doc}`silicon-flow`); flows described in the project file ({doc}`project-flows`).
 - Graph features: graphlets and orbits, SCOAP, analysis and timing attribution ({doc}`graphlets`, {doc}`scoap`, switching activity ({doc}`activity`),
   {doc}`analysis`, {doc}`timing-attribution`).
@@ -59,6 +60,7 @@ outputs
 provenance
 provenance-files
 timing-hints
+slack-walls
 project-flows
 silicon-flow
 analysis
