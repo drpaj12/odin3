@@ -156,10 +156,19 @@ class MeasureTest(FixtureCase):
         self.assertEqual(run.brk[5], 1)
 
     def test_truncated_report(self) -> None:
-        run = self.run_of(header=5)
-        self.assertTrue(run.truncated)
-        self.assertEqual(run.saturated, [])  # the last path is 25 % behind
-        self.assertFalse(self.run_of(header=100).truncated)
+        run = self.run_of()  # 5 paths, 200000 requested
+        self.assertFalse(run.truncated)
+        rpt = self.tmp / "report_timing.setup.rpt"
+        rpt.write_text(report_text(PATHS, 5))
+        cut = walls.measure(walls.read_setup_report(rpt, self.net.index), 10.0,
+                            walls.Namer(None), 5)
+        self.assertTrue(cut.truncated)
+        self.assertEqual(cut.saturated, [])  # the last path is 25 % behind
+        near = walls.measure(walls.read_setup_report(rpt, self.net.index), 100.0,
+                             walls.Namer(None), 5)
+        self.assertEqual(near.saturated, [5, 10])  # the last path is 2.5 % behind
+        self.assertFalse(walls.measure(walls.read_setup_report(rpt, self.net.index), 10.0,
+                                       walls.Namer(None), 50).truncated)
 
     def test_several_paths_to_one_endpoint(self) -> None:
         paths = [*PATHS[:2], ("reg[0].D[0]", "s9", 0.9, ["c"])]

@@ -18,6 +18,8 @@ from pathlib import Path
 from typing import Any
 
 import timing_hints
+import walls
+import walls_flow
 
 PROV_DEPTH_FOR_HINTS = "3"  # the lowest provenance depth with an exact cut for each LUT
 NET_TIMING = "report_net_timing.csv"
@@ -51,12 +53,22 @@ def pass_one_reports(args: Any, top: str, result: Any, seed_run: Callable[..., A
     return csvs, cpds
 
 
+def wall_seeds(args: Any, pass_dir: Path, blif: Path, run_dirs: list[Path]) -> None:
+    """``--walls`` with ``--hint-seeds N``: the wall over the N runs of pass 1 (it replaces the
+    walls/ of the single run of seed 1). A failure is a warning: the hints do not need it."""
+    try:
+        walls_flow.run_walls(pass_dir, blif, blif.with_name(blif.name + ".names"), run_dirs,
+                             args.walls_paths)
+    except (walls.WallError, OSError, ValueError) as exc:
+        print(f"odin3_flow: --walls over the seeds of pass 1 failed: {exc}", file=sys.stderr)
+
+
 def run(args: Any, top: str, run_flow: Callable[[Any], Any], seed_run: Callable[..., Any]) -> Any:
     """Pass 1, the hint file, pass 2. Returns pass 2's FlowResult with the comparison in its
     summary; ``ok`` only when both passes and the hint file succeeded."""
     out: Path = args.out
     level = args.prov_level or PROV_DEPTH_FOR_HINTS
-    base = dataclasses.replace(args, two_pass=False, prov_level=level)
+    base = dataclasses.replace(args, two_pass=False, prov_level=level, walls_seeds=1)
     old = os.environ.get("ODIN3_PROV_UID")
     os.environ["ODIN3_PROV_UID"] = "1"
     try:
@@ -68,6 +80,8 @@ def run(args: Any, top: str, run_flow: Callable[[Any], Any], seed_run: Callable[
         seeds_args = dataclasses.replace(base, out=out / "pass1")
         try:
             csvs, cpds = pass_one_reports(seeds_args, top, one, seed_run)
+            if args.walls and len(csvs) >= 2:
+                wall_seeds(args, out / "pass1", blif, [c.parent for c in csvs])
             meta = {"design": top, "vpr_seeds": ",".join(str(i + 1) for i in range(len(csvs)))}
             text, stats, _ = timing_hints.build(blif, blif.with_name(blif.name + ".names"), csvs,
                                                 cpds, args.hint_cut, args.hint_max_cells,

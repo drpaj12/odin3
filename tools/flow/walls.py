@@ -38,6 +38,7 @@ EPS = 1e-9  # slack tolerance, per cent of CPD
 TALL, MEDIUM = 10, 4  # h(5) at or above: tall, medium
 D_RANK = 10  # d10: the rank of the endpoint whose distance is the shape number
 TOP_WORDS = 5
+VPR_DEFAULT_PATHS = 100  # the paths VPR reports when --timing_report_npaths is not given
 ORIGIN_SEARCH_LIMIT = 4000  # records visited when looking for a source location
 INF = 10 ** 9
 
@@ -508,7 +509,8 @@ def measure(report: SetupReport, cpd_ns: float, namer: Namer,
     h = {x: sum(1 for r in end_rel if r <= x + EPS) for x in XS}
     pw = {x: sum(1 for r in rel if r <= x + EPS) for x in XS}
     d10 = min(WINDOW, end_rel[D_RANK - 1]) if len(end_rel) >= D_RANK else WINDOW
-    truncated = report.header_n is not None and len(paths) == report.header_n
+    truncated = len(paths) >= paths_requested if paths_requested else \
+        (report.header_n == VPR_DEFAULT_PATHS and len(paths) >= VPR_DEFAULT_PATHS)
     saturated = [x for x in XS if truncated and rel[-1] <= x + EPS]
     run = RunWall(cpd_ns, len(ends), len(paths), paths_requested, truncated, saturated, h, pw,
                   d10, {}, {}, {}, {}, "", {}, {}, {}, {}, {}, None, {})

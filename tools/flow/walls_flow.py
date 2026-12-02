@@ -100,6 +100,22 @@ def run_walls(out: Path, blif: Path, name_map: Path | None, run_dirs: Sequence[P
     return record
 
 
+def summary_of(record: dict[str, Any]) -> dict[str, Any]:
+    """The part of the record that goes into ``summary.json`` (the rest is in walls/walls.json)."""
+    keys = ("label", "wall", "provenance", "ties", "headroom", "report", "connection_wall",
+            "files")
+    out = {k: record[k] for k in keys if k in record}
+    seeds = record.get("seeds")
+    if seeds is not None:
+        wall = seeds["wall"]
+        out["seeds"] = {"runs": seeds["runs"], "class": wall["class"], "h5": wall["h5"],
+                        "d10_pct": wall["d10_pct"], "break5": wall["break5"],
+                        "notes": seeds["notes"]}
+        if "balls" in seeds:
+            out["seeds"]["balls"] = seeds["balls"]["count"]
+    return out
+
+
 def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     ap = argparse.ArgumentParser(prog="walls_flow", description="the slack wall of routed VPR "
                                  "runs (docs/user/slack-walls.md)")
