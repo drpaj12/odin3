@@ -48,6 +48,8 @@ endpoint counts as its own unmapped word, so the word figures mean little and `m
 |---|---|
 | `walls.json` | everything below, for run 1, and under `seeds` for N runs |
 | `walls.tsv` | one row per wall word of run 1: `word`, `label`, `endpoints_2pct`, `endpoints_5pct`, `endpoints_10pct`, `luts_5pct` (distinct LUTs on the paths to the word's endpoints within 5 %) |
+| `endpoints.tsv` | one row per wall endpoint of run 1 (relative slack at most 10 % of CPD), worst first: `endpoint` (atom name), `pad` (1 for an output pad), `rel_slack_pct`, `slack_ns` (of its worst path), `word` and `label` (the same word as in `walls.tsv`), `prov_name` and `file_line` (HDL provenance of the endpoint atom, empty when unknown), `in1`, `in2`, `in5`, `in10` (1 when the endpoint is inside that margin), `worst_path` (0-based position of its worst path in `report_timing.setup.rpt`) |
+| `trunk.tsv` | run 1, for x = 2 and 5: the 20 LUTs on most wall paths, `x`, `rank`, `atom`, `prov_name`, `file_line`, `paths_through`, `share` (paths through the LUT over wall paths that have a LUT; rank 1 is the trunk share T(x)), `fanout` (lines of the mapped BLIF that read the LUT output), `in_min_cut` (1 when the LUT is in the exact minimum cut of the break size) |
 | `words-seeds.tsv` | N >= 2: per word, the runs in which it is in the 5 % wall, their share and the median endpoint count |
 | `luts.tsv` | N >= 10: one row per LUT: atom name, HDL provenance name and `file:line`, `s_N`, `s_C`, `rho_N` with its 90 % interval, `rho_C`, `class_N` (hot, cold, uncertain), `ball` (number, empty outside a ball), `cruciality`, `wall5_runs` (runs in which the LUT is on a 5 % wall path) and `core` |
 | `walls.log` | `ok` (after any WARNING lines), or why the step failed |
@@ -57,11 +59,17 @@ endpoint counts as its own unmapped word, so the word figures mean little and `m
 `h2`, `h5`, `h10`, `share5`, `d10_pct`, `class`, `pw5`, `pw10`. `provenance` has `words2`, `words5`,
 `bits_per_word5`, `max_bits5`, `bit_symmetric5`, `mapped5`, `cell_words5`, `worst_word`,
 `worst_word_label`, `top_words5`. `ties` has `trunk2`, `trunk5`, `break2`, `break5`, `break_ratio5`,
-`nolut2`, `nolut5`. `headroom` has `gain2` and `gain5` (each `E`, `W`, `B`) and `removal_gain_pct`; a value of 0.0 means that
+`nolut2`, `nolut5`, `trunk2_luts` and `trunk5_luts` (the three LUTs of `trunk.tsv` with the most wall paths: `atom`, `name`, `file_line`, `share`). `headroom` has `gain2` and `gain5` (each `E`, `W`, `B`) and `removal_gain_pct`; a value of 0.0 means that
 fixing the worst path alone gains nothing (a path with equal slack shares no LUT with it, or it has no LUT) and
 `removal_gain_note` says so. `report` says how many paths the report holds, how many VPR was asked for (at
 least 100, VPR's default), whether it was cut (`truncated`), for which margins a count may be a lower bound
 (`saturated_at`), and the number of clocks (`clocks`, `multi_clock`).
+
+`endpoints.tsv` and `trunk.tsv` come from the one routed run, so the words and the trunk are named exactly
+with no extra seeds (`luts.tsv` still needs N >= 10 and adds the ball view). Both use the same word rule as
+`walls.tsv`, so the endpoint counts per word at 2, 5 and 10 % add up to its columns. Several minimum cuts can
+exist; `in_min_cut` marks the cut nearest the path starts, and it is always the same cut for the same input.
+The files hold LUTs of the first run only; a design with fewer than 20 wall LUTs has fewer rows.
 
 `walls_flow.py --blif top.blif --map top.blif.names --run-dir vpr/run [--run-dir ...] --out DIR` makes the same
 files from VPR runs that exist already (seed 1 first).
