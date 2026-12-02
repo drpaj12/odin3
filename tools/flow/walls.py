@@ -422,6 +422,7 @@ class RunWall:
     removal_gain_pct: float | None
     rel_of_end: dict[str, float]
     connections: dict[int, int] | None = None
+    worst_luts: tuple[int, ...] = ()  # the LUTs of the least-slack path
 
     @property
     def klass(self) -> str:
@@ -519,6 +520,7 @@ def measure(report: SetupReport, cpd_ns: float, namer: Namer,
         run.trunk[x] = trunk_share(wall)
         run.brk[x], run.nolut[x], _ = min_vertex_cut(wall)
     run.removal_gain_pct = _removal_gain(paths, rel_ns, cpd_ns)
+    run.worst_luts = paths[0].luts
     return run
 
 
