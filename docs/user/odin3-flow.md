@@ -6,7 +6,7 @@ and, when VTR is available, VPR. It uses only the Python standard library.
 ```text
 odin3-flow design.v [more.v ...] [-f LIST] [--project X.o3proj] [-I DIR] [-D NAME[=VAL]] [--read-opt=OPT] [--top TOP] [--target vtr|lpm] [--arch ARCH.xml]
            [--family NAME] [--vpr | --no-vpr] [--analysis] [--prov] [--prov-cut] [--timing-attr]
-           [--timing-paths N] [--timing-legacy] [--odin3 PATH] [--out DIR]
+           [--timing-paths N] [--timing-legacy] [--walls [--walls-paths N] [--walls-seeds N]] [--odin3 PATH] [--out DIR]
            [--target silicon --tools DIR --pdk DIR --steps a,b --clock PORT]
 ```
 
@@ -30,6 +30,9 @@ odin3-flow design.v [more.v ...] [-f LIST] [--project X.o3proj] [-I DIR] [-D NAM
 | `--timing-attr` | attribute the critical path to HDL statements, modules and words: writes `timing/attribution.json` and `timing/summary.txt` (see {doc}`timing-attribution`); needs `--target vtr` and VPR. It uses the name map, so it implies `--prov`: no second BLIF is written. **Behaviour change since version 1.1.1:** VPR now reads the hash-name BLIF, so the net names in VPR's own files (`.net`, `.place`, `.route`, its reports and logs) are hash names (`h3k9...`) where they were the short names (`$n12`). The CPD, LUT count, channel width and wirelength do not change (the tests check the CPD and LUTs on both routes); only the names do. A script that reads net names out of VPR's files of a `--timing-attr` run must use `--timing-legacy` (the way back to the old names and the old second BLIF), or look the hash up in `<top>.blif.names` |
 | `--timing-paths N` | setup paths VPR reports and the attribution uses (default 100); implies `--timing-attr`. VPR gets `--timing_report_npaths N` only when N is not 100 |
 | `--timing-legacy` | with `--timing-attr`: the version 1.1.1 route (a short-name BLIF for VPR plus a second BLIF with provenance names, line-level spans, no chain) instead of the name map |
+| `--walls`, `--no-walls` | the slack wall of the routed run: endpoints within 1, 2, 5 and 10 % of the critical path delay, their HDL words, the exact break size; writes `walls/` and the key `walls` of `summary.json` ({doc}`slack-walls`). Default off (it implies `--prov`, asks VPR for a report with a path per endpoint and for the net timing report); needs VPR |
+| `--walls-paths N` | with `--walls`: setup paths VPR reports (default 200000) |
+| `--walls-seeds N` | with `--walls`: VPR runs for seeds 1 to N (extra runs in `vpr-seed<k>/`); from N = 10 also critical balls, rho and cruciality (20 recommended). With `--two-pass` the seeds are `--hint-seeds` |
 | `--target silicon` | Odin III to a routed SKY130 layout and back with provenance step files; see {doc}`silicon-flow`. With `--tools DIR` (user-space tools), `--pdk DIR` (the `sky130A` directory), `--steps a,b` (a subset of `read,elab,map,equiv,netlist,place,route,gds,extract,lvs,recover`) and `--clock PORT` (switches clock-tree synthesis on). Exactly one design file |
 | `--odin3 PATH` | the `odin3` binary; default `odin3` on `PATH`, else `build/release/odin3` |
 | `--out DIR` | output directory; default `odin3_out/<top>` |
