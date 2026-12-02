@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -42,6 +43,23 @@ def run_cpd(run_dir: Path) -> float:
     return found[0]
 
 
+_ROUTED_W = re.compile(r"^Circuit successfully routed with a channel width factor of (\d+)\.", re.M)
+
+
+def run_width(run_dir: Path) -> int | None:
+    """The channel width a VPR run routed at: the last "Circuit successfully routed with a channel
+    width factor of W." of ``vpr.crit_path.out`` (a run with the width search; its final route) or
+    of ``vpr.out`` (a run at a fixed ``--route_chan_width`` has no crit-path file). None when
+    neither file has the line."""
+    for name in ("vpr.crit_path.out", "vpr.out"):
+        path = run_dir / name
+        if path.is_file():
+            found = _ROUTED_W.findall(path.read_text(errors="replace"))
+            if found:
+                return int(found[-1])
+    return None
+
+
 def write_tsv(path: Path, header: Sequence[str], rows: Sequence[Sequence[str]]) -> None:
     lines = ["\t".join(header)] + ["\t".join(r) for r in rows]
     path.write_text("\n".join(lines) + "\n")
@@ -65,9 +83,13 @@ def read_run(run_dir: Path, net: walls.Netlist, namer: walls.Namer, paths_reques
 
 
 def run_walls(out: Path, blif: Path, name_map: Path | None, run_dirs: Sequence[Path],
-              paths_requested: int = DEFAULT_PATHS) -> dict[str, Any]:
+              paths_requested: int = DEFAULT_PATHS, width_mode: str = "fixed"
+              ) -> dict[str, Any]:
     """Measure the wall of each run directory, write ``out/walls/*`` and return the summary
-    record (the wall of run 1 and, with more runs, the key ``seeds``)."""
+    record (the wall of run 1 and, with more runs, the key ``seeds``). ``channel_width`` records
+    the width each run routed at (read from its VPR log, None where not found) and
+    ``width_mode`` (``fixed``: seeds 2..N at the width of seed 1; ``search``: each seed searched
+    its own)."""
     if not run_dirs:
         raise walls.WallError("no VPR run directory")
     net = walls.read_netlist(blif)
@@ -81,6 +103,8 @@ def run_walls(out: Path, blif: Path, name_map: Path | None, run_dirs: Sequence[P
     first = runs[0].wall
     record = first.record()
     record["name_map"] = nm is not None
+    record["channel_width"] = {"mode": width_mode if many >= 2 else "single run",
+                               "per_seed": [run_width(d) for d in run_dirs]}
     wdir = out / DIR_NAME
     wdir.mkdir(parents=True, exist_ok=True)
     files = ["walls.json", "walls.tsv"]
@@ -103,7 +127,7 @@ def run_walls(out: Path, blif: Path, name_map: Path | None, run_dirs: Sequence[P
 def summary_of(record: dict[str, Any]) -> dict[str, Any]:
     """The part of the record that goes into ``summary.json`` (the rest is in walls/walls.json)."""
     keys = ("label", "wall", "provenance", "ties", "headroom", "report", "connection_wall",
-            "files")
+            "channel_width", "files")
     out = {k: record[k] for k in keys if k in record}
     seeds = record.get("seeds")
     if seeds is not None:

@@ -6,7 +6,7 @@ and, when VTR is available, VPR. It uses only the Python standard library.
 ```text
 odin3-flow design.v [more.v ...] [-f LIST] [--project X.o3proj] [-I DIR] [-D NAME[=VAL]] [--read-opt=OPT] [--top TOP] [--target vtr|lpm] [--arch ARCH.xml]
            [--family NAME] [--vpr | --no-vpr] [--analysis] [--prov] [--prov-cut] [--timing-attr]
-           [--timing-paths N] [--timing-legacy] [--walls [--walls-paths N] [--walls-seeds N]] [--odin3 PATH] [--out DIR]
+           [--timing-paths N] [--timing-legacy] [--walls [--walls-paths N] [--walls-seeds N] [--walls-seed-width fixed|search]] [--odin3 PATH] [--out DIR]
            [--target silicon --tools DIR --pdk DIR --steps a,b --clock PORT]
 ```
 
@@ -33,6 +33,7 @@ odin3-flow design.v [more.v ...] [-f LIST] [--project X.o3proj] [-I DIR] [-D NAM
 | `--walls`, `--no-walls` | the slack wall of the routed run: endpoints within 1, 2, 5 and 10 % of the critical path delay, their HDL words, the exact break size; writes `walls/` and the key `walls` of `summary.json` ({doc}`slack-walls`). Default off (it implies `--prov`, asks VPR for a report with a path per endpoint and for the net timing report); needs VPR |
 | `--walls-paths N` | with `--walls`: setup paths VPR reports (default 200000) |
 | `--walls-seeds N` | with `--walls`: VPR runs for seeds 1 to N (extra runs in `vpr-seed<k>/`); from N = 10 also critical balls, rho and cruciality (20 recommended). With `--two-pass` the seeds are `--hint-seeds` |
+| `--walls-seed-width fixed\|search` | with `--walls-seeds N`: seeds 2 to N route at the channel width seed 1 routed at (`fixed`, default; no width search) or each search their own (`search`); the W of each seed is in `walls/walls.json` (`channel_width`) |
 | `--target silicon` | Odin III to a routed SKY130 layout and back with provenance step files; see {doc}`silicon-flow`. With `--tools DIR` (user-space tools), `--pdk DIR` (the `sky130A` directory), `--steps a,b` (a subset of `read,elab,map,equiv,netlist,place,route,gds,extract,lvs,recover`) and `--clock PORT` (switches clock-tree synthesis on). Exactly one design file |
 | `--odin3 PATH` | the `odin3` binary; default `odin3` on `PATH`, else `build/release/odin3` |
 | `--out DIR` | output directory; default `odin3_out/<top>` |

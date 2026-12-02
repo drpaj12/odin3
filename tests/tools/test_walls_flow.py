@@ -3,6 +3,8 @@ VTR_ROOT (CTest python_tools); the option tests need neither."""
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import tempfile
@@ -11,6 +13,8 @@ from pathlib import Path
 from unittest import mock
 
 import odin3_flow as flow
+import walls
+import walls_flow
 
 from .helpers import run_main
 
@@ -45,6 +49,29 @@ class Options(unittest.TestCase):
         args = parse("--walls", "--prov-level", "2")
         self.assertFalse(args.prov)
         self.assertEqual(args.prov_level, "2")
+
+    def test_seed_width_option(self) -> None:
+        self.assertEqual(parse("--walls").walls_seed_width, "fixed")
+        self.assertEqual(parse("--walls", "--walls-seed-width", "search").walls_seed_width,
+                         "search")
+        with mock.patch.dict(os.environ, {"VTR_ROOT": "/vtr"}), self.assertRaises(SystemExit), \
+                contextlib.redirect_stderr(io.StringIO()):
+            flow.parse_args([str(DEMO), "--top", "hint_demo", "--out", "o", "--walls",
+                             "--walls-seed-width", "bogus"])
+
+    def test_seed_width_follows_seed_one(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp)
+            (run / "vpr.crit_path.out").write_text(
+                "Circuit successfully routed with a channel width factor of 52.\n")
+            fixed = parse("--walls", "--walls-seeds", "3")
+            self.assertEqual(flow.seed_width(fixed, run), 52)
+            self.assertIsNone(flow.seed_width(parse("--walls", "--walls-seeds", "3",
+                                                    "--walls-seed-width", "search"), run))
+            self.assertIsNone(flow.seed_width(parse("--walls"), run))
+            (run / "vpr.crit_path.out").write_text("nothing\n")
+            with self.assertRaises(walls.WallError):
+                flow.seed_width(fixed, run)
 
     def test_usage_errors(self) -> None:
         for extra in (["--walls", "--no-vpr"], ["--walls", "--walls-seeds", "0"],
@@ -97,12 +124,36 @@ class Runs(unittest.TestCase):
         self.assertEqual(rec["seeds"]["runs"], 2)
         self.assertNotIn("balls", rec["seeds"])
         self.assertTrue((self.tmp / "out" / "vpr-seed2" / "vpr" / "run").is_dir())
+        self.assert_same_width(self.tmp / "out", rec, "fixed")
+
+    def test_seeds_search_their_own_width(self) -> None:
+        code, err = self.go("--walls", "--walls-seeds", "2", "--walls-seed-width", "search")
+        self.assertEqual(code, 0, err)
+        rec = json.loads((self.tmp / "out" / "walls" / "walls.json").read_text())
+        self.assertEqual(rec["channel_width"]["mode"], "search")
+        self.assertTrue(all(isinstance(w, int) for w in rec["channel_width"]["per_seed"]))
+
+    def assert_same_width(self, out: Path, rec: dict[str, object], mode: str) -> None:
+        """All seeds share one W (recorded in walls.json and read back from each VPR log)."""
+        width = rec["channel_width"]
+        assert isinstance(width, dict)
+        self.assertEqual(width["mode"], mode)
+        per_seed = width["per_seed"]
+        self.assertEqual(len(per_seed), 2)
+        self.assertIsInstance(per_seed[0], int)
+        self.assertEqual(len(set(per_seed)), 1, per_seed)
+        for run in (out / "vpr" / "run", out / "vpr-seed2" / "vpr" / "run"):
+            self.assertEqual(walls_flow.run_width(run), per_seed[0])
+        log = (out / "vpr-seed2" / "vpr" / "run" / "vpr.out").read_text()
+        self.assertNotIn("Best routing used a channel width factor", log)  # no search
 
     def test_two_pass_walls_over_hint_seeds(self) -> None:
         code, err = self.go("--two-pass", "--hint-seeds", "2", "--walls")
         self.assertEqual(code, 0, err)
         rec = json.loads((self.tmp / "out" / "pass1" / "walls" / "walls.json").read_text())
         self.assertEqual(rec["seeds"]["runs"], 2)
+        self.assertEqual(rec["channel_width"]["mode"], "fixed")
+        self.assertEqual(len(set(rec["channel_width"]["per_seed"])), 1)
         self.assertTrue((self.tmp / "out" / "pass2" / "walls" / "walls.json").is_file())
 
 

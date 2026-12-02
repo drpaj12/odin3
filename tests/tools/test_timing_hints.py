@@ -4,6 +4,7 @@ ODIN3_CLI (CTest python_tools); the `--two-pass` test also needs VTR_ROOT."""
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import re
 import subprocess
@@ -392,6 +393,35 @@ class SeedRuns(Case):
         with mock.patch.object(th, "build", side_effect=stop):
             two_pass.run(args, "top", run_flow, seed_run)
         self.assertEqual(seen, [(2, True), (3, True)])
+
+
+    def test_walls_seeds_route_at_the_width_of_seed_one(self) -> None:
+        out = self.tmp / "tp2"
+        run_dir = out / "pass1" / "vpr" / "run"
+        run_dir.mkdir(parents=True)
+        (run_dir / two_pass.NET_TIMING).write_text("x\n")
+        (run_dir / "vpr.crit_path.out").write_text(
+            "Circuit successfully routed with a channel width factor of 46.\n")
+        base = flow.FlowArgs([], "top", "vtr", None, "", True, False, Path("odin3"), out,
+                             hint_seeds=3, walls=True)
+        widths: list[int | None] = []
+
+        def run_flow(a: flow.FlowArgs) -> flow.FlowResult:
+            return flow.FlowResult(True, summary={"crit_path_ns": 5.0}, vpr_run_dir=run_dir)
+
+        def seed_run(a: flow.FlowArgs, blif: Path, job: Path, width: int | None = None
+                     ) -> tuple[Path, float]:
+            widths.append(width)
+            job.mkdir(parents=True, exist_ok=True)
+            (job / two_pass.NET_TIMING).write_text("x\n")
+            return job, 6.0
+
+        for mode, expected in (("fixed", [46, 46]), ("search", [None, None])):
+            widths.clear()
+            args = dataclasses.replace(base, walls_seed_width=mode)
+            with mock.patch.object(th, "build", side_effect=th.HintError("stop here")):
+                two_pass.run(args, "top", run_flow, seed_run)
+            self.assertEqual(widths, expected, mode)
 
 
 @unittest.skipUnless(ODIN3 and VTR_ROOT, "ODIN3_CLI and VTR_ROOT needed (VPR runs)")

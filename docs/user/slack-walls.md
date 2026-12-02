@@ -23,6 +23,7 @@ odin3-flow design.v --top top --two-pass --hint-seeds 10 --walls --out run
 | `--walls`, `--no-walls` | measure the slack wall of the routed run (needs VPR and `VTR_ROOT`). Default: off |
 | `--walls-paths N` | setup paths VPR reports (`--timing_report_npaths`; default 200000, more than the endpoints of any design the tool has met, so the report holds the worst path of every endpoint) |
 | `--walls-seeds N` | VPR runs for seeds 1 to N of the same BLIF (default 1). Seeds 2 to N are extra VPR runs in `vpr-seed<k>/` (the same way `--hint-seeds` makes them). With `--two-pass` the seeds are those of `--hint-seeds` and the result is in `pass1/walls/` |
+| `--walls-seed-width fixed\|search` | channel width of seeds 2 to N. `fixed` (default): seed 1 does the minimum channel width search and routes at the relaxed width (1.3 times the minimum, or the wider width of a route retry), and seeds 2 to N pack, place and route once at that same W (`--route_chan_width W`, no search). `search`: each seed runs the whole procedure and gets its own W. With `--two-pass` and `--walls`, the extra `--hint-seeds` runs of pass 1 follow the same rule, so the hints of a walls run come from seeds at one W (without `--walls` they search as before) |
 
 `--walls` implies `--prov` (the BLIF VPR reads has hash names and a name map next to it), as `--timing-attr`
 does, so the net names in VPR's own files are hash names. It also asks VPR for `report_net_timing.csv`.
@@ -48,7 +49,7 @@ for balls, 20 where the ball or the cruciality index matters (see [Seeds needed]
 | `walls.log` | `ok`, or why the step failed |
 
 `summary.json` gets the key `walls` with `label` (`single run`), `wall`, `provenance`, `ties`, `headroom`,
-`report`, `connection_wall`, `files`, and a short `seeds` block. `wall` has `cpd_ns`, `endpoints`, `h1`,
+`report`, `connection_wall`, `channel_width`, `files`, and a short `seeds` block. `wall` has `cpd_ns`, `endpoints`, `h1`,
 `h2`, `h5`, `h10`, `share5`, `d10_pct`, `class`, `pw5`, `pw10`. `provenance` has `words2`, `words5`,
 `bits_per_word5`, `max_bits5`, `bit_symmetric5`, `mapped5`, `cell_words5`, `worst_word`,
 `worst_word_label`, `top_words5`. `ties` has `trunk2`, `trunk5`, `break2`, `break5`, `break_ratio5`,
@@ -188,9 +189,12 @@ Below 10 runs the tool writes the wall over seeds and no balls, rho or crucialit
 * **Window.** The setup report holds the worst path of each endpoint, and the wall is measured out to 10 %.
   If the report is cut (`report.truncated`) a count whose margin the last path still lies inside
   (`saturated_at`) may be a lower bound. Raise `--walls-paths` then.
-* **Seeds.** Seeds 2 to N are separate runs of the whole VPR procedure on the same BLIF (minimum channel
-  width search, route at 1.3 times it, retries). The channel width can differ between seeds; the wall over
-  seeds is then a wall over run-to-run variation, not of one fixed width.
+* **Seeds.** By default (`--walls-seed-width fixed`) seeds 2 to N are separate runs on the same BLIF at the
+  channel width seed 1 routed at, so the wall over seeds is run-to-run variation of pack, place and route
+  at one W (as the rho-balls study did). If a seed does not route at that W the step fails (try `search`).
+  With `--walls-seed-width search` each seed runs the whole VPR procedure (minimum channel width search,
+  route at 1.3 times it, retries) and the W can differ between seeds. The W of every seed is in
+  `channel_width.per_seed` of `walls.json` (`channel_width.mode` is `fixed`, `search` or `single run`).
 * **One clock.** Slack is relative to the least slack of the run (VPR's unconstrained-clock report). A
   statement about "within x % of CPD" is about the critical path delay, not about a target period.
   Multi-clock designs are not covered. Hold slack and power are out of scope.

@@ -195,6 +195,33 @@ class FlowFilesTest(FixtureCase):
         self.assertTrue((wdir / "words-seeds.tsv").is_file())
         self.assertIn("walls/luts.tsv", rec["files"])
 
+    def test_channel_width_per_seed_is_recorded(self) -> None:
+        runs = [make_run_dir(self.tmp, f"s{k}", 10.0, 1.0) for k in range(3)]
+        for k, run in enumerate(runs):
+            (run / "vpr.crit_path.out").write_text(
+                "Circuit successfully routed with a channel width factor of 40.\n"
+                if k < 2 else "no route line\n")
+        rec = walls_flow.run_walls(self.tmp / "out", self.blif, None, runs, width_mode="fixed")
+        self.assertEqual(rec["channel_width"], {"mode": "fixed", "per_seed": [40, 40, None]})
+        stored = json.loads((self.tmp / "out" / "walls" / "walls.json").read_text())
+        self.assertEqual(stored["channel_width"]["per_seed"], [40, 40, None])
+        one = walls_flow.run_walls(self.tmp / "out1", self.blif, None, runs[:1])
+        self.assertEqual(one["channel_width"], {"mode": "single run", "per_seed": [40]})
+        self.assertEqual(walls_flow.summary_of(rec)["channel_width"]["mode"], "fixed")
+
+    def test_run_width_reads_the_last_routed_line(self) -> None:
+        run = self.tmp / "w"
+        run.mkdir()
+        self.assertIsNone(walls_flow.run_width(run))
+        (run / "vpr.crit_path.out").write_text(
+            "Circuit successfully routed with a channel width factor of 106.\n"
+            "Circuit successfully routed with a channel width factor of 82.\n")
+        self.assertEqual(walls_flow.run_width(run), 82)
+        (run / "vpr.crit_path.out").write_text("none\n")  # fixed-width run: line is in vpr.out
+        (run / "vpr.out").write_text(
+            "Circuit successfully routed with a channel width factor of 50.\n")
+        self.assertEqual(walls_flow.run_width(run), 50)
+
     def test_missing_report_is_an_error(self) -> None:
         empty = self.tmp / "empty"
         empty.mkdir()

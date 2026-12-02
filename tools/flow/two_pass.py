@@ -42,9 +42,17 @@ def pass_one_reports(args: Any, top: str, result: Any, seed_run: Callable[..., A
                                      f"--generate_net_timing_report was not applied)")
     csvs, cpds = [run_dir / NET_TIMING], [float(cpd)]
     blif = out / "odin3" / f"{top}.blif"
+    width = None
+    if args.walls and args.walls_seed_width == "fixed" and args.hint_seeds >= 2:
+        # the wall over the seeds: seeds 2..N at the channel width seed 1 routed at
+        width = walls_flow.run_width(run_dir)
+        if width is None:
+            raise timing_hints.HintError(f"cannot read the channel width of seed 1 from "
+                                         f"{run_dir} (--walls-seed-width search)")
     for seed in range(2, args.hint_seeds + 1):
         extra = dataclasses.replace(args, vpr_seed=seed, net_timing=True)
-        seed_dir, seed_cpd = seed_run(extra, blif, out / f"vpr-seed{seed}")
+        seed_dir, seed_cpd = (seed_run(extra, blif, out / f"vpr-seed{seed}") if width is None
+                              else seed_run(extra, blif, out / f"vpr-seed{seed}", width))
         if seed_dir is None or seed_cpd is None or not (seed_dir / NET_TIMING).is_file():
             raise timing_hints.HintError(f"VPR seed {seed} of pass 1 did not give a net timing "
                                          f"report")
@@ -58,7 +66,7 @@ def wall_seeds(args: Any, pass_dir: Path, blif: Path, run_dirs: list[Path]) -> N
     walls/ of the single run of seed 1). A failure is a warning: the hints do not need it."""
     try:
         walls_flow.run_walls(pass_dir, blif, blif.with_name(blif.name + ".names"), run_dirs,
-                             args.walls_paths)
+                             args.walls_paths, args.walls_seed_width)
     except (walls.WallError, OSError, ValueError) as exc:
         print(f"odin3_flow: --walls over the seeds of pass 1 failed: {exc}", file=sys.stderr)
 
