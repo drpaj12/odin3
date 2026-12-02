@@ -7,6 +7,7 @@ own for runs that exist already:
 
 The first run directory is seed 1; more directories (seeds 2..N) give the wall over seeds and,
 from 10 runs, the balls. Files: ``walls.json`` (everything), ``walls.tsv`` (one row per wall word
+of run 1), ``endpoints.tsv`` (one row per wall endpoint of run 1), ``trunk.tsv`` (the trunk LUTs
 of run 1), ``words-seeds.tsv`` (N >= 2), ``luts.tsv`` (N >= 10). Standard library only.
 """
 
@@ -111,8 +112,12 @@ def run_walls(out: Path, blif: Path, name_map: Path | None, run_dirs: Sequence[P
                                "per_seed": [run_width(d) for d in run_dirs]}
     wdir = out / DIR_NAME
     wdir.mkdir(parents=True, exist_ok=True)
-    files = ["walls.json", "walls.tsv"]
+    files = ["walls.json", "walls.tsv", "endpoints.tsv", "trunk.tsv"]
     write_tsv(wdir / "walls.tsv", walls.WORDS_HEADER, walls.words_rows(first))
+    write_tsv(wdir / "endpoints.tsv", walls.ENDPOINTS_HEADER, walls.endpoints_rows(first))
+    trunk = walls.trunk_rows(first, net, namer)
+    write_tsv(wdir / "trunk.tsv", walls.TRUNK_HEADER, [r for x in walls.TIE_XS for r in trunk[x]])
+    record["ties"].update(walls.trunk_summary(trunk))
     if many >= 2:
         seeds, stats = walls_seeds.seeds_record(runs, net, walls.lut_adjacency(net))
         record["seeds"] = seeds

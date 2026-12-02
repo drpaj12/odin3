@@ -254,6 +254,102 @@ class NamerTest(unittest.TestCase):
         self.assertEqual(namer.lut_name("ha"), ("top/a", "foo.v:12"))
 
 
+class EndpointsTrunkTest(FixtureCase):
+    def mapped_run(self) -> walls.RunWall:
+        paths = [("ha.D[0]", "s0", 0.5, ["a", "b"]), ("reg[1].D[0]", "s1", 0.7, ["a", "c"]),
+                 ("hb.D[0]", "s2", 1.0, ["d"]), ("out:q[0].outpad[0]", "s3", 1.2, ["e", "b"]),
+                 ("x2.D[0]", "s4", 3.0, ["e"]), ("x3.D[0]", "s5", 9.0, ["e"])]
+        return self.run_of(paths, namer=walls.Namer(name_map_v2.parse_name_map(NAME_MAP.encode())))
+
+    def test_endpoint_rows(self) -> None:
+        run = self.mapped_run()
+        rows = walls.endpoints_rows(run)
+        self.assertEqual(len(rows), 4)  # x2 and x3 are 25 % and 85 % behind: outside the window
+        head = dict(zip(walls.ENDPOINTS_HEADER, rows[0], strict=True))
+        self.assertEqual((head["endpoint"], head["pad"], head["rel_slack_pct"], head["slack_ns"]),
+                         ("ha", "0", "0.0000", "0.5000"))
+        self.assertEqual((head["word"], head["label"]), ("stmt:foo.v:12", "foo.v:12"))
+        self.assertEqual((head["prov_name"], head["file_line"]), ("top/a", "foo.v:12"))
+        self.assertEqual([head[k] for k in ("in1", "in2", "in5", "in10")], ["1", "1", "1", "1"])
+        self.assertEqual(head["worst_path"], "0")
+        by_end = {r[0]: dict(zip(walls.ENDPOINTS_HEADER, r, strict=True)) for r in rows}
+        self.assertEqual(by_end["reg[1]"]["word"], "reg:reg")
+        self.assertEqual([by_end["reg[1]"][k] for k in ("in1", "in2", "in5", "in10")],
+                         ["0", "1", "1", "1"])  # 0.2 ns is 2 % of the 10 ns CPD
+        self.assertEqual(by_end["hb"]["in5"], "1")
+        self.assertEqual(by_end["hb"]["word"], head["word"])  # same statement, one word
+        self.assertEqual((by_end["q[0]"]["pad"], by_end["q[0]"]["word"]), ("1", "out:q"))
+        self.assertEqual([by_end["q[0]"][k] for k in ("in2", "in5", "in10")], ["0", "0", "1"])
+        self.assertNotIn("x2", by_end)
+
+    def test_endpoint_words_agree_with_walls_tsv(self) -> None:
+        run = self.mapped_run()
+        rows = walls.endpoints_rows(run)
+        index = {h: i for i, h in enumerate(walls.ENDPOINTS_HEADER)}
+        for x, col in ((2, 2), (5, 3), (10, 4)):
+            count: dict[str, int] = {}
+            for r in rows:
+                if r[index[f"in{x}"]] == "1":
+                    count[r[index["word"]]] = count.get(r[index["word"]], 0) + 1
+            expect = {w[0]: int(w[col]) for w in walls.words_rows(run) if int(w[col])}
+            self.assertEqual(count, expect, x)
+        self.assertEqual(sum(1 for r in rows if r[index["in5"]] == "1"), run.h[5])
+
+    def test_worst_path_index_is_the_report_position(self) -> None:
+        paths = [PATHS[2], PATHS[0], PATHS[1]]  # report order is not slack order
+        rows = walls.endpoints_rows(self.run_of(paths))
+        self.assertEqual([(r[0], r[-1]) for r in rows],
+                         [("reg[0]", "1"), ("reg[1]", "2"), ("reg[2]", "0")])
+
+    def test_trunk_ranking_and_cut(self) -> None:
+        run = self.run_of()
+        rows = walls.trunk_rows(run, self.net, walls.Namer(None))
+        r2 = [dict(zip(walls.TRUNK_HEADER, r, strict=True)) for r in rows[2]]
+        self.assertEqual([r["atom"] for r in r2], ["a", "b", "c"])  # ties by atom name
+        self.assertEqual((r2[0]["x"], r2[0]["rank"], r2[0]["paths_through"], r2[0]["share"]),
+                         ("2", "1", "2", "1.0000"))
+        self.assertEqual([r["in_min_cut"] for r in r2], ["1", "0", "0"])
+        r5 = [dict(zip(walls.TRUNK_HEADER, r, strict=True)) for r in rows[5]]
+        self.assertEqual([r["atom"] for r in r5], ["a", "b", "c", "d"])
+        self.assertEqual(r5[0]["share"], "0.6667")  # equals trunk5 of the run
+        self.assertAlmostEqual(float(r5[0]["share"]), run.trunk[5] or 0.0, places=3)
+        self.assertEqual(sorted(r["atom"] for r in r5 if r["in_min_cut"] == "1"), ["a", "d"])
+        self.assertEqual(sum(r["in_min_cut"] == "1" for r in r5), run.brk[5])
+        self.assertEqual((r5[0]["fanout"], r5[1]["fanout"]), ("1", "0"))  # a feeds b; b is free
+        self.assertEqual(r5[0]["prov_name"], "")  # no name map
+
+    def test_trunk_names_and_top_limit(self) -> None:
+        nm = name_map_v2.parse_name_map(NAME_MAP.encode())
+        paths = [("reg[0].D[0]", "s", 0.5, ["ha", "hb"])]
+        blif = self.tmp / "m.blif"
+        blif.write_text(BLIF.replace(".names i0 i1 a", ".names i0 i1 ha").replace(
+            ".names a i2 b", ".names ha i2 hb"))
+        net = walls.read_netlist(blif)
+        rpt = self.tmp / "m.rpt"
+        rpt.write_text(report_text(paths))
+        run = walls.measure(walls.read_setup_report(rpt, net.index), 10.0, walls.Namer(nm), 5)
+        rows = walls.trunk_rows(run, net, walls.Namer(nm), top=1)
+        self.assertEqual(len(rows[5]), 1)
+        self.assertEqual(rows[5][0][2:5], ("ha", "top/a", "foo.v:12"))
+        summ = walls.trunk_summary(walls.trunk_rows(run, net, walls.Namer(nm)))
+        self.assertEqual(summ["trunk5_luts"][0],
+                         {"atom": "ha", "name": "top/a", "file_line": "foo.v:12", "share": 1.0})
+        self.assertEqual(len(summ["trunk2_luts"]), 2)
+
+    def test_cut_members_are_a_cut(self) -> None:
+        size, _, _, cut = walls.min_vertex_cut_members([(0, 1), (0, 2), (3,)])
+        self.assertEqual((size, cut), (2, frozenset({0, 3})))
+        self.assertEqual(walls.min_vertex_cut_members([])[3], frozenset())
+        self.assertEqual(walls.min_vertex_cut_members([(0, 1, 2)])[3], frozenset({0}))
+
+    def test_fanout_counts_readers(self) -> None:
+        blif = self.tmp / "f.blif"
+        blif.write_text(".model t\n.inputs i\n.outputs a\n.names i i1 a\n11 1\n"
+                        ".names a i1 b\n11 1\n.latch a q 0\n.subckt mult x=a y=b\n.end\n")
+        net = walls.read_netlist(blif)
+        self.assertEqual(net.fanout, {"a": 4, "b": 1})  # b, the latch, the subckt, the output; b: the subckt
+
+
 class ConnectionTest(unittest.TestCase):
     def test_connection_wall(self) -> None:
         with TemporaryDirectory() as tmp:
