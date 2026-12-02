@@ -35,9 +35,9 @@ BALL_SIZES = 8
 WALL_METRICS = ("h1", "h2", "h5", "h10", "d10_pct", "break2", "break5", "words2", "words5",
                 "bits_per_word5", "max_bits5", "trunk5")
 SEEDS_NEEDED = {
-    "wall_class_and_rank": "1 run is a flag (right class in about 3 of 4 runs), 5 runs give the "
-                           "number, 10 runs give the class in about 95 % of cases",
-    "break_size": "5 runs (the same value as 30 runs in about 94 % of designs)",
+    "wall_class_and_rank": "1 run gives the class as a flag; 5 runs for the number; 10 for the "
+                           "balls; 20 for cruciality",
+    "break_size": "5 runs for the number",
     "balls": "10 runs for the ball count, 20 for the main ball",
     "cruciality": "20 runs (10 is the least the index is defined for)",
     "hot_set": "10 to 25 runs",
@@ -218,7 +218,8 @@ def components(members: set[int], adj: Sequence[set[int]]) -> list[list[int]]:
 
 def wall_over_seeds(runs: Sequence[SeedRun]) -> dict[str, Any]:
     """Median, min and max over the runs of each wall metric; the class of the median wall;
-    the share of runs in which each word is in the 5 % wall."""
+    the share of runs in which each word is in the 5 % wall. ``words5`` is the spread of the
+    word count at 5 %; the per-word list is ``word_freq5``."""
     n = len(runs)
     records = [r.wall.record() for r in runs]
     out: dict[str, Any] = {"runs": n}
@@ -237,7 +238,7 @@ def wall_over_seeds(runs: Sequence[SeedRun]) -> dict[str, Any]:
     for r in runs:
         labels.update(r.wall.labels)
     in_wall = Counter(k for r in runs for k in r.wall.words[5])
-    out["words5"] = [
+    out["word_freq5"] = [
         {"word": k, "label": labels.get(k, k), "runs": c, "share": c / n,
          "endpoints_median": walls.median(r.wall.words[5][k] for r in runs
                                           if k in r.wall.words[5])}
@@ -363,7 +364,7 @@ LUT_HEADER = ("lut", "provenance_name", "hdl", "s_N", "s_C", "rho_N", "rho_N_lo9
 
 def seed_words_rows(wall: dict[str, Any]) -> list[tuple[str, ...]]:
     return [(w["word"], w["label"], str(w["runs"]), f"{w['share']:.3f}",
-             f"{w['endpoints_median']:g}") for w in wall["words5"]]
+             f"{w['endpoints_median']:g}") for w in wall["word_freq5"]]
 
 
 def lut_rows(net: walls.Netlist, st: LutStats, namer: walls.Namer,

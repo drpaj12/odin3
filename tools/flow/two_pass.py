@@ -30,10 +30,18 @@ def pick(summary: dict[str, Any]) -> dict[str, Any]:
     return {key: summary.get(key) for key in KEYS}
 
 
-def pass_one_reports(args: Any, top: str, result: Any, seed_run: Callable[..., Any]
+def warn(text: str) -> None:
+    print(f"odin3_flow: WARNING: {text}", file=sys.stderr)
+
+
+def pass_one_reports(args: Any, top: str, result: Any, seed_run: Callable[..., Any],
+                     failed: list[dict[str, Any]] | None = None
                      ) -> tuple[list[Path], list[float]]:
     """The net timing reports and routed CPDs of pass 1: seed 1 from the flow's own VPR run, the
-    others from extra VPR runs of the same BLIF."""
+    others from extra VPR runs of the same BLIF. With ``--walls`` a seed that does not route
+    (typically at the fixed channel width of seed 1) is skipped with a WARNING and appended to
+    ``failed`` (``seed``, ``W``, ``reason``): the walls are optional, the hint flow goes on.
+    Without ``--walls`` it is an error."""
     out: Path = args.out
     run_dir = result.vpr_run_dir
     cpd = result.summary.get("crit_path_ns")
@@ -47,13 +55,20 @@ def pass_one_reports(args: Any, top: str, result: Any, seed_run: Callable[..., A
         # the wall over the seeds: seeds 2..N at the channel width seed 1 routed at
         width = walls_flow.run_width(run_dir)
         if width is None:
-            raise timing_hints.HintError(f"cannot read the channel width of seed 1 from "
-                                         f"{run_dir} (--walls-seed-width search)")
+            warn(f"cannot read the channel width of seed 1 from {run_dir}: the seeds search "
+                 f"their own width (--walls-seed-width search)")
     for seed in range(2, args.hint_seeds + 1):
         extra = dataclasses.replace(args, vpr_seed=seed, net_timing=True)
         seed_dir, seed_cpd = (seed_run(extra, blif, out / f"vpr-seed{seed}") if width is None
                               else seed_run(extra, blif, out / f"vpr-seed{seed}", width))
         if seed_dir is None or seed_cpd is None or not (seed_dir / NET_TIMING).is_file():
+            if args.walls:
+                reason = "did not route" + (f" at W={width}" if width is not None else "")
+                warn(f"VPR seed {seed} of pass 1 {reason}: skipped (hints and walls use the "
+                     f"seeds that routed)")
+                if failed is not None:
+                    failed.append({"seed": seed, "W": width, "reason": reason})
+                continue
             raise timing_hints.HintError(f"VPR seed {seed} of pass 1 did not give a net timing "
                                          f"report")
         csvs.append(seed_dir / NET_TIMING)
@@ -61,12 +76,13 @@ def pass_one_reports(args: Any, top: str, result: Any, seed_run: Callable[..., A
     return csvs, cpds
 
 
-def wall_seeds(args: Any, pass_dir: Path, blif: Path, run_dirs: list[Path]) -> None:
+def wall_seeds(args: Any, pass_dir: Path, blif: Path, run_dirs: list[Path],
+               failed: list[dict[str, Any]] | None = None) -> None:
     """``--walls`` with ``--hint-seeds N``: the wall over the N runs of pass 1 (it replaces the
     walls/ of the single run of seed 1). A failure is a warning: the hints do not need it."""
     try:
         walls_flow.run_walls(pass_dir, blif, blif.with_name(blif.name + ".names"), run_dirs,
-                             args.walls_paths, args.walls_seed_width)
+                             args.walls_paths, args.walls_seed_width, failed or ())
     except (walls.WallError, OSError, ValueError) as exc:
         print(f"odin3_flow: --walls over the seeds of pass 1 failed: {exc}", file=sys.stderr)
 
@@ -87,9 +103,10 @@ def run(args: Any, top: str, run_flow: Callable[[Any], Any], seed_run: Callable[
         blif = out / "pass1" / "odin3" / f"{top}.blif"
         seeds_args = dataclasses.replace(base, out=out / "pass1")
         try:
-            csvs, cpds = pass_one_reports(seeds_args, top, one, seed_run)
-            if args.walls and len(csvs) >= 2:
-                wall_seeds(args, out / "pass1", blif, [c.parent for c in csvs])
+            failed: list[dict[str, Any]] = []
+            csvs, cpds = pass_one_reports(seeds_args, top, one, seed_run, failed)
+            if args.walls and (len(csvs) >= 2 or failed):
+                wall_seeds(args, out / "pass1", blif, [c.parent for c in csvs], failed)
             meta = {"design": top, "vpr_seeds": ",".join(str(i + 1) for i in range(len(csvs)))}
             text, stats, _ = timing_hints.build(blif, blif.with_name(blif.name + ".names"), csvs,
                                                 cpds, args.hint_cut, args.hint_max_cells,
@@ -109,6 +126,8 @@ def run(args: Any, top: str, run_flow: Callable[[Any], Any], seed_run: Callable[
             os.environ["ODIN3_PROV_UID"] = old
     summary = {"pass1": pick(one.summary), "pass2": pick(two.summary), "hints": "hints.tsv",
                "hint_cells": stats.cells, "hint_seeds": len(cpds), "hint_cut": args.hint_cut}
+    if failed:
+        summary["hint_seeds_failed"] = failed
     c1, c2 = summary["pass1"]["crit_path_ns"], summary["pass2"]["crit_path_ns"]
     if c1 and c2:
         summary["cpd_change_percent"] = round((c2 - c1) / c1 * 100.0, 3)

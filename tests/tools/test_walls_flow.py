@@ -4,6 +4,7 @@ VTR_ROOT (CTest python_tools); the option tests need neither."""
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import io
 import json
 import os
@@ -17,6 +18,8 @@ import walls
 import walls_flow
 
 from .helpers import run_main
+from .test_walls import BLIF, NAME_MAP
+from .test_walls_seeds import make_run_dir
 
 ODIN3 = os.environ.get("ODIN3_CLI", "")
 VTR_ROOT = os.environ.get("VTR_ROOT", "")
@@ -73,6 +76,81 @@ class Options(unittest.TestCase):
             with self.assertRaises(walls.WallError):
                 flow.seed_width(fixed, run)
 
+    def test_warnings_for_options_that_do_nothing(self) -> None:
+        def warned(*extra: str) -> list[str]:
+            return flow.walls_warnings(parse(*extra))
+
+        self.assertEqual(warned("--walls"), [])
+        self.assertIn("--walls-seeds is ignored without --walls", warned("--walls-seeds", "3")[0])
+        self.assertIn("--walls-paths is ignored without --walls", warned("--walls-paths", "9")[0])
+        two = warned("--walls", "--walls-seeds", "3", "--two-pass", "--hint-seeds", "4")
+        self.assertIn("--hint-seeds (4)", two[0])
+        legacy = warned("--walls", "--timing-attr", "--timing-legacy")
+        self.assertIn("--timing-legacy has no name map", legacy[0])
+        self.assertIn("--prov-level 0 has no name map", warned("--walls", "--prov-level", "0")[0])
+
+    def test_walls_step_skips_a_seed_that_does_not_route(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            blif = root / "top.blif"
+            blif.write_text(BLIF)
+            blif.with_name("top.blif.names").write_text(NAME_MAP)
+            run1 = make_run_dir(root, "run1", 10.0, 1.0)
+            (run1 / "vpr.crit_path.out").write_text(
+                "Circuit successfully routed with a channel width factor of 40.\n")
+            run3 = make_run_dir(root, "run3", 10.0, 1.0)
+            args = dataclasses.replace(parse("--walls", "--walls-seeds", "3"),
+                                            out=root / "out")
+            seen: list[int | None] = []
+
+            def seed_run(a: flow.FlowArgs, b: Path, job: Path, width: int | None = None
+                         ) -> tuple[Path | None, float | None]:
+                seen.append(width)
+                return (None, None) if a.vpr_seed == 2 else (run3, 10.0)
+
+            result = flow.FlowResult(True, vpr_run_dir=run1)
+            err = io.StringIO()
+            with mock.patch.object(flow, "vpr_seed_run", seed_run), \
+                    contextlib.redirect_stderr(err):
+                flow.walls_step(args, blif, result)
+            self.assertTrue(result.steps[-1].ok, result.steps[-1].log.read_text())
+            self.assertEqual(seen, [40, 40])
+            walls_summary = result.summary["walls"]
+            assert isinstance(walls_summary, dict)
+            self.assertEqual(walls_summary["failed_seeds"],
+                             [{"seed": 2, "W": 40, "reason": "did not route at W=40"}])
+            self.assertEqual(walls_summary["seeds"]["runs"], 2)
+            self.assertEqual(walls_summary["seeds_requested"], 3)
+            self.assertIn("WARNING", err.getvalue())
+
+    def test_walls_step_fails_only_without_seed_one(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            blif = root / "top.blif"
+            blif.write_text(BLIF)
+            args = dataclasses.replace(parse("--walls"), out=root / "out")
+            result = flow.FlowResult(True, vpr_run_dir=None)
+            flow.walls_step(args, blif, result)
+            self.assertFalse(result.steps[-1].ok)
+
+    def test_walls_step_warns_without_a_name_map(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            blif = root / "top.blif"
+            blif.write_text(BLIF)
+            run1 = make_run_dir(root, "run1", 10.0, 1.0)
+            args = dataclasses.replace(parse("--walls"), out=root / "out")
+            result = flow.FlowResult(True, vpr_run_dir=run1)
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                flow.walls_step(args, blif, result)
+            self.assertTrue(result.steps[-1].ok)
+            self.assertIn("no name map", err.getvalue())
+            walls_summary = result.summary["walls"]
+            assert isinstance(walls_summary, dict)
+            self.assertFalse(walls_summary["name_map"])
+            self.assertIsNone(walls_summary["provenance"]["mapped5"])
+
     def test_usage_errors(self) -> None:
         for extra in (["--walls", "--no-vpr"], ["--walls", "--walls-seeds", "0"],
                       ["--walls", "--walls-paths", "0"], ["--walls", "--target", "lpm"]):
@@ -125,6 +203,18 @@ class Runs(unittest.TestCase):
         self.assertNotIn("balls", rec["seeds"])
         self.assertTrue((self.tmp / "out" / "vpr-seed2" / "vpr" / "run").is_dir())
         self.assert_same_width(self.tmp / "out", rec, "fixed")
+
+    def test_ten_seeds_give_balls_and_the_word_spread(self) -> None:
+        code, err = self.go("--walls", "--walls-seeds", "10")
+        self.assertEqual(code, 0, err)
+        rec = json.loads((self.tmp / "out" / "walls" / "walls.json").read_text())
+        wall = rec["seeds"]["wall"]
+        self.assertEqual(rec["seeds"]["runs"], 10)
+        self.assertEqual(set(wall["words5"]), {"median", "min", "max"})
+        self.assertIsInstance(wall["word_freq5"], list)
+        self.assertIn("balls", rec["seeds"])
+        self.assertTrue((self.tmp / "out" / "walls" / "luts.tsv").is_file())
+        self.assertNotIn("failed_seeds", rec)
 
     def test_seeds_search_their_own_width(self) -> None:
         code, err = self.go("--walls", "--walls-seeds", "2", "--walls-seed-width", "search")

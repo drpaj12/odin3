@@ -83,11 +83,12 @@ class FixtureCase(unittest.TestCase):
         self.net = walls.read_netlist(self.blif)
 
     def run_of(self, paths: list[tuple[str, str, float, list[str]]] = PATHS,
-               header: int | None = None) -> walls.RunWall:
+               header: int | None = None, namer: walls.Namer | None = None,
+               text: str | None = None) -> walls.RunWall:
         rpt = self.tmp / "report_timing.setup.rpt"
-        rpt.write_text(report_text(paths, header))
+        rpt.write_text(text if text is not None else report_text(paths, header))
         return walls.measure(walls.read_setup_report(rpt, self.net.index), 10.0,
-                             walls.Namer(None), 200000)
+                             namer or walls.Namer(None), 200000)
 
 
 class NetlistTest(FixtureCase):
@@ -127,9 +128,12 @@ class MeasureTest(FixtureCase):
         self.assertEqual(run.max_bits(5), 3)
         self.assertEqual(run.bit_symmetric(5), 1.0)
         self.assertEqual(run.worst_word, "reg:reg")
-        self.assertEqual(run.mapped[5], 1.0)  # a kept name base[idx] is mapped
         self.assertEqual(len(run.words[10]), 2)  # x1 is an unmapped word of its own
-        self.assertEqual(run.mapped[10], 0.75)
+        self.assertIsNone(run.mapped[5])  # no name map: nothing was looked up
+        self.assertIsNone(run.record()["provenance"]["mapped5"])
+        with_map = self.run_of(namer=walls.Namer(name_map_v2.parse_name_map(NAME_MAP.encode())))
+        self.assertEqual(with_map.mapped[5], 1.0)  # a kept name base[idx] is mapped
+        self.assertEqual(with_map.mapped[10], 0.75)
 
     def test_trunk_and_break(self) -> None:
         run = self.run_of()
@@ -143,6 +147,28 @@ class MeasureTest(FixtureCase):
     def test_removal_gain(self) -> None:
         run = self.run_of()  # worst path has a, b; the first path with neither is d at 5 %
         self.assertAlmostEqual(run.removal_gain_pct or 0.0, 5.0)
+
+    def test_removal_gain_tie_reads_zero_with_a_note(self) -> None:
+        tie = self.run_of([("reg[0].D[0]", "s0", 0.5, ["a"]), ("reg[1].D[0]", "s1", 0.5, ["d"]),
+                           ("reg[2].D[0]", "s2", 2.0, ["c"])])
+        head = tie.record()["headroom"]
+        self.assertEqual(head["removal_gain_pct"], 0.0)
+        self.assertIn("same slack", head["removal_gain_note"])
+        self.assertNotIn("removal_gain_note", self.run_of().record()["headroom"])
+        nolut = self.run_of([("reg[0].D[0]", "s0", 0.5, []), ("reg[1].D[0]", "s1", 2.0, ["a"])])
+        self.assertEqual(nolut.record()["headroom"]["removal_gain_pct"], 0.0)
+
+    def test_clocks_are_counted(self) -> None:
+        one = self.run_of()
+        self.assertEqual(one.clocks, None)  # the plain fixture names no clock
+        text = report_text(PATHS).replace("(.latch)", "(.latch clocked by clk)")
+        rep = self.run_of(text=text).record()["report"]
+        self.assertEqual((rep["clocks"], rep["multi_clock"]), (1, False))
+        two = text.replace("Startpoint: s0.Q[0] (.latch clocked by clk)",
+                           "Startpoint: s0.Q[0] (.latch clocked by clk2)")
+        rep = self.run_of(text=two).record()["report"]
+        self.assertEqual((rep["clocks"], rep["multi_clock"]), (2, True))
+        self.assertIn("all clock domains", rep["multi_clock_note"])
 
     def test_headroom_record(self) -> None:
         head = self.run_of().record()["headroom"]

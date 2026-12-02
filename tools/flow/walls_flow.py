@@ -83,13 +83,17 @@ def read_run(run_dir: Path, net: walls.Netlist, namer: walls.Namer, paths_reques
 
 
 def run_walls(out: Path, blif: Path, name_map: Path | None, run_dirs: Sequence[Path],
-              paths_requested: int = DEFAULT_PATHS, width_mode: str = "fixed"
-              ) -> dict[str, Any]:
+              paths_requested: int = DEFAULT_PATHS, width_mode: str = "fixed",
+              failed_seeds: Sequence[dict[str, Any]] = ()) -> dict[str, Any]:
     """Measure the wall of each run directory, write ``out/walls/*`` and return the summary
     record (the wall of run 1 and, with more runs, the key ``seeds``). ``channel_width`` records
     the width each run routed at (read from its VPR log, None where not found) and
     ``width_mode`` (``fixed``: seeds 2..N at the width of seed 1; ``search``: each seed searched
-    its own)."""
+    its own). ``failed_seeds`` are the seeds that did not route (``seed``, ``W``, ``reason``): they
+    are recorded under ``failed_seeds`` and left out of the statistics over the seeds, whose
+    ``runs`` counts the routed seeds only. ``paths_requested`` is raised to what VPR reports at
+    least (``walls.VPR_DEFAULT_PATHS``): a smaller request still gets that many paths."""
+    paths_requested = max(paths_requested, walls.VPR_DEFAULT_PATHS)
     if not run_dirs:
         raise walls.WallError("no VPR run directory")
     net = walls.read_netlist(blif)
@@ -103,7 +107,7 @@ def run_walls(out: Path, blif: Path, name_map: Path | None, run_dirs: Sequence[P
     first = runs[0].wall
     record = first.record()
     record["name_map"] = nm is not None
-    record["channel_width"] = {"mode": width_mode if many >= 2 else "single run",
+    record["channel_width"] = {"mode": width_mode if many >= 2 or failed_seeds else "single run",
                                "per_seed": [run_width(d) for d in run_dirs]}
     wdir = out / DIR_NAME
     wdir.mkdir(parents=True, exist_ok=True)
@@ -112,6 +116,9 @@ def run_walls(out: Path, blif: Path, name_map: Path | None, run_dirs: Sequence[P
     if many >= 2:
         seeds, stats = walls_seeds.seeds_record(runs, net, walls.lut_adjacency(net))
         record["seeds"] = seeds
+        if failed_seeds:
+            seeds["notes"].insert(0, f"statistics over the {many} seeds that routed, of "
+                                  f"{many + len(failed_seeds)} requested")
         write_tsv(wdir / "words-seeds.tsv", walls_seeds.SEED_WORDS_HEADER,
                   walls_seeds.seed_words_rows(seeds["wall"]))
         files.append("words-seeds.tsv")
@@ -119,6 +126,11 @@ def run_walls(out: Path, blif: Path, name_map: Path | None, run_dirs: Sequence[P
             write_tsv(wdir / "luts.tsv", walls_seeds.LUT_HEADER,
                       walls_seeds.lut_rows(net, stats, namer, many))
             files.append("luts.tsv")
+    if failed_seeds:
+        record["failed_seeds"] = [dict(f) for f in failed_seeds]
+    if many >= 2 or failed_seeds:
+        record["seeds_requested"] = many + len(failed_seeds)
+        record["seeds_routed"] = many
     record["files"] = [f"{DIR_NAME}/{f}" for f in files]
     (wdir / "walls.json").write_text(json.dumps(record, indent=1) + "\n")
     return record
@@ -127,7 +139,8 @@ def run_walls(out: Path, blif: Path, name_map: Path | None, run_dirs: Sequence[P
 def summary_of(record: dict[str, Any]) -> dict[str, Any]:
     """The part of the record that goes into ``summary.json`` (the rest is in walls/walls.json)."""
     keys = ("label", "wall", "provenance", "ties", "headroom", "report", "connection_wall",
-            "channel_width", "files")
+            "channel_width", "failed_seeds", "seeds_requested", "seeds_routed",
+            "name_map", "files")
     out = {k: record[k] for k in keys if k in record}
     seeds = record.get("seeds")
     if seeds is not None:

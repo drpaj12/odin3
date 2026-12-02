@@ -4,7 +4,9 @@ ODIN3_CLI (CTest python_tools); the `--two-pass` test also needs VTR_ROOT."""
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
+import io
 import os
 import re
 import subprocess
@@ -422,6 +424,66 @@ class SeedRuns(Case):
             with mock.patch.object(th, "build", side_effect=th.HintError("stop here")):
                 two_pass.run(args, "top", run_flow, seed_run)
             self.assertEqual(widths, expected, mode)
+
+
+    def test_a_seed_that_does_not_route_is_skipped_with_walls(self) -> None:
+        out = self.tmp / "tp3"
+        run_dir = out / "pass1" / "vpr" / "run"
+        run_dir.mkdir(parents=True)
+        (run_dir / two_pass.NET_TIMING).write_text("x\n")
+        (run_dir / "vpr.crit_path.out").write_text(
+            "Circuit successfully routed with a channel width factor of 46.\n")
+        base = flow.FlowArgs([], "top", "vtr", None, "", True, False, Path("odin3"), out,
+                             hint_seeds=3, walls=True)
+
+        def run_flow(a: flow.FlowArgs) -> flow.FlowResult:
+            return flow.FlowResult(True, summary={"crit_path_ns": 5.0}, vpr_run_dir=run_dir)
+
+        def seed_run(a: flow.FlowArgs, blif: Path, job: Path, width: int | None = None
+                     ) -> tuple[Path | None, float | None]:
+            if a.vpr_seed == 2:
+                return None, None
+            job.mkdir(parents=True, exist_ok=True)
+            (job / two_pass.NET_TIMING).write_text("x\n")
+            return job, 6.0
+
+        failed: list[dict[str, object]] = []
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            csvs, cpds = two_pass.pass_one_reports(base, "top", flow.FlowResult(
+                True, summary={"crit_path_ns": 5.0}, vpr_run_dir=run_dir), seed_run, failed)
+        self.assertEqual(len(csvs), 2)  # seeds 1 and 3
+        self.assertEqual(cpds, [5.0, 6.0])
+        self.assertEqual(failed, [{"seed": 2, "W": 46, "reason": "did not route at W=46"}])
+        self.assertIn("WARNING", err.getvalue())
+        # without --walls the same failure still aborts the hint flow
+        plain = dataclasses.replace(base, walls=False)
+        with self.assertRaises(th.HintError):
+            two_pass.pass_one_reports(plain, "top", flow.FlowResult(
+                True, summary={"crit_path_ns": 5.0}, vpr_run_dir=run_dir), seed_run)
+
+    def test_unreadable_width_falls_back_to_search_with_a_warning(self) -> None:
+        out = self.tmp / "tp4"
+        run_dir = out / "pass1" / "vpr" / "run"
+        run_dir.mkdir(parents=True)
+        (run_dir / two_pass.NET_TIMING).write_text("x\n")
+        base = flow.FlowArgs([], "top", "vtr", None, "", True, False, Path("odin3"), out,
+                             hint_seeds=2, walls=True)
+        widths: list[int | None] = []
+
+        def seed_run(a: flow.FlowArgs, blif: Path, job: Path, width: int | None = None
+                     ) -> tuple[Path, float]:
+            widths.append(width)
+            job.mkdir(parents=True, exist_ok=True)
+            (job / two_pass.NET_TIMING).write_text("x\n")
+            return job, 6.0
+
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            two_pass.pass_one_reports(base, "top", flow.FlowResult(
+                True, summary={"crit_path_ns": 5.0}, vpr_run_dir=run_dir), seed_run)
+        self.assertEqual(widths, [None])
+        self.assertIn("WARNING", err.getvalue())
 
 
 @unittest.skipUnless(ODIN3 and VTR_ROOT, "ODIN3_CLI and VTR_ROOT needed (VPR runs)")

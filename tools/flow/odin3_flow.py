@@ -818,19 +818,30 @@ def walls_step(args: FlowArgs, blif: Path, result: FlowResult) -> None:
     try:
         if result.vpr_run_dir is None:
             raise walls.WallError("VPR left no routed run")
+        lines = []
+        names = map_path(blif)
+        if not (args.timing_legacy or args.prov_level == "0") and not names.is_file():
+            lines.append(f"WARNING: --walls found no name map ({names.name}): every endpoint "
+                         f"counts as its own unmapped word")
         dirs = [result.vpr_run_dir]
+        failed: list[dict[str, object]] = []
         width = seed_width(args, result.vpr_run_dir)
         for seed in range(2, args.walls_seeds + 1):
             seed_args = dataclasses.replace(args, vpr_seed=seed, net_timing=True)
             run_dir, _ = vpr_seed_run(seed_args, blif, args.out / f"vpr-seed{seed}", width)
             if run_dir is None:
-                where = f" at W={width}" if width is not None else ""
-                raise walls.WallError(f"VPR seed {seed} did not route{where}")
+                reason = "did not route" + (f" at W={width}" if width is not None else "")
+                failed.append({"seed": seed, "W": width, "reason": reason})
+                lines.append(f"WARNING: --walls: VPR seed {seed} {reason}: left out of the "
+                             f"seeds statistics")
+                continue
             dirs.append(run_dir)
-        record = walls_flow.run_walls(args.out, blif, map_path(blif), dirs, args.walls_paths,
-                                      args.walls_seed_width)
+        record = walls_flow.run_walls(args.out, blif, names, dirs, args.walls_paths,
+                                      args.walls_seed_width, failed)
         result.summary["walls"] = walls_flow.summary_of(record)
-        log.write_text("ok\n")
+        for line in lines:
+            print(line, file=sys.stderr)
+        log.write_text("\n".join([*lines, "ok", ""]))
         ok = True
     except (walls.WallError, OSError, ValueError) as exc:
         log.write_text(f"{exc}\n")
@@ -851,9 +862,10 @@ def hard_block_arch(args: FlowArgs) -> Path | None:
 def vpr_followups(args: FlowArgs, top: str, blif: Path, k: int, result: FlowResult) -> None:
     """VPR, then the timing attribution and the slack wall when asked for."""
     vpr_step(args, blif, k, result)
-    if args.timing_attr and result.steps[-1].ok and result.vpr_run_dir is not None:
+    vpr_ok = result.steps[-1].ok
+    if args.timing_attr and vpr_ok and result.vpr_run_dir is not None:
         timing_step(args, top, blif, result.vpr_run_dir, result)
-    if args.walls and result.steps[-1].ok:
+    if args.walls and vpr_ok:
         walls_step(args, blif, result)
 
 
@@ -1006,6 +1018,28 @@ def check_hint_args(args: FlowArgs) -> None:
     if args.two_pass and (args.prov or args.timing_attr):
         raise UsageError("--two-pass sets the provenance depth itself: not with --prov or "
                          "--timing-attr")
+    for warning in walls_warnings(args):
+        print(warning, file=sys.stderr)
+
+
+def walls_warnings(args: FlowArgs) -> list[str]:
+    """WARNING lines for walls options that do nothing or run degraded."""
+    out: list[str] = []
+    if not args.walls:
+        if args.walls_seeds > 1:
+            out.append("WARNING: --walls-seeds is ignored without --walls")
+        if args.walls_paths != walls_flow.DEFAULT_PATHS:
+            out.append("WARNING: --walls-paths is ignored without --walls")
+        return out
+    if args.walls_seeds > 1 and args.two_pass:
+        out.append(f"WARNING: --walls-seeds is ignored with --two-pass: the seeds are "
+                   f"--hint-seeds ({args.hint_seeds})")
+    if args.timing_legacy or args.prov_level == "0":
+        which = "--timing-legacy" if args.timing_legacy else "--prov-level 0"
+        out.append(f"WARNING: --walls with {which} has no name map: every endpoint counts as "
+                   f"its own unmapped word, the word statistics (words, bits per word, "
+                   f"bit-symmetric share) are not meaningful")
+    return out
 
 
 def run_flow(args: FlowArgs) -> FlowResult:

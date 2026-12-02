@@ -120,11 +120,34 @@ class SeedsTest(FixtureCase):
         wall = ws.wall_over_seeds(self.runs(4))
         self.assertEqual(wall["h5"], {"median": 3, "min": 3, "max": 3})
         self.assertEqual(wall["class"], "short")
-        self.assertEqual(wall["words5"][0]["runs"], 4)
-        self.assertEqual(wall["words5"][0]["share"], 1.0)
-        self.assertEqual(wall["words5"][0]["endpoints_median"], 3)
+        self.assertEqual(wall["words5"], {"median": 1, "min": 1, "max": 1})  # a spread, not a list
+        self.assertEqual(wall["word_freq5"][0]["runs"], 4)
+        self.assertEqual(wall["word_freq5"][0]["share"], 1.0)
+        self.assertEqual(wall["word_freq5"][0]["endpoints_median"], 3)
         self.assertEqual(wall["worst_word"]["share"], 1.0)
         self.assertEqual(wall["cpd_ns"]["min"], 10.0)
+
+    def test_seeds_needed_has_no_study_figures(self) -> None:
+        self.assertNotIn("%", " ".join(ws.SEEDS_NEEDED.values()))
+        self.assertNotIn("of 4", " ".join(ws.SEEDS_NEEDED.values()))
+
+    def test_all_nolut_wall_through_the_seeds_code(self) -> None:
+        paths: list[tuple[str, str, float, list[str]]] = [
+            (f"r[{i}].D[0]", "s", 1.0 + 0.1 * i, []) for i in range(4)]
+        rpt = self.tmp / "nolut.rpt"
+        rpt.write_text(report_text(paths))
+        runs = []
+        for _ in range(12):
+            wall = walls.measure(walls.read_setup_report(rpt, self.net.index), 10.0,
+                                 walls.Namer(None))
+            runs.append(ws.SeedRun(wall, [-1] * 5))
+        rec, st = ws.seeds_record(runs, self.net, walls.lut_adjacency(self.net))
+        assert st is not None
+        self.assertEqual(rec["wall"]["break5"], {"median": 0, "min": 0, "max": 0})
+        self.assertEqual(rec["balls"]["count"], 0)
+        rows = ws.lut_rows(self.net, st, walls.Namer(None), 12)
+        self.assertEqual(len(rows), 5)
+        self.assertEqual({r[-1] for r in rows}, {"0"})  # no core
 
     def test_seeds_record_few_runs(self) -> None:
         rec, st = ws.seeds_record(self.runs(4), self.net, walls.lut_adjacency(self.net))
@@ -194,6 +217,30 @@ class FlowFilesTest(FixtureCase):
         self.assertEqual(len(rows), 6)
         self.assertTrue((wdir / "words-seeds.tsv").is_file())
         self.assertIn("walls/luts.tsv", rec["files"])
+
+    def test_failed_seeds_are_recorded_and_left_out(self) -> None:
+        runs = [make_run_dir(self.tmp, f"s{k}", 10.0, 1.0) for k in range(3)]
+        failed = [{"seed": 4, "W": 40, "reason": "did not route at W=40"}]
+        rec = walls_flow.run_walls(self.tmp / "out", self.blif, None, runs, 200000, "fixed",
+                                   failed)
+        self.assertEqual(rec["seeds"]["runs"], 3)  # routed seeds only
+        self.assertEqual((rec["seeds_requested"], rec["seeds_routed"]), (4, 3))
+        self.assertEqual(rec["failed_seeds"], failed)
+        self.assertIn("3 seeds that routed, of 4 requested", rec["seeds"]["notes"][0])
+        self.assertEqual(walls_flow.summary_of(rec)["failed_seeds"], failed)
+        # seed 1 alone routed: a single wall, the failures recorded, no seeds block
+        one = walls_flow.run_walls(self.tmp / "out1", self.blif, None, runs[:1], 200000, "fixed",
+                                   failed)
+        self.assertNotIn("seeds", one)
+        self.assertEqual(one["failed_seeds"], failed)
+        self.assertEqual(one["channel_width"]["mode"], "fixed")
+
+    def test_paths_requested_is_what_vpr_gets(self) -> None:
+        run = make_run_dir(self.tmp, "run", 10.0, 1.0)
+        rec = walls_flow.run_walls(self.tmp / "out", self.blif, None, [run], 5)
+        self.assertEqual(rec["report"]["paths_requested"], walls.VPR_DEFAULT_PATHS)
+        self.assertFalse(rec["report"]["truncated"])  # 5 paths in the report, 100 asked for
+        self.assertIsNone(rec["provenance"]["mapped5"])  # no name map given
 
     def test_channel_width_per_seed_is_recorded(self) -> None:
         runs = [make_run_dir(self.tmp, f"s{k}", 10.0, 1.0) for k in range(3)]

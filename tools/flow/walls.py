@@ -45,6 +45,11 @@ INF = 10 ** 9
 _NODE = re.compile(r"^(\S+) \((\S+?)\)(?: \[[^\]]*\])?\s+(-?[\d.]+)\s+(-?[\d.]+)\s*$")
 _SLACK = re.compile(r"^slack \((?:MET|VIOLATED)\)\s+(-?[\d.]+)")
 _HEAD = re.compile(r"^#Timing report of worst (\d+) path")
+_CLOCKED = re.compile(r"clocked by ([^\s)]+)")
+REMOVAL_TIE_NOTE = ("0.0: a path with the same slack as the worst one shares no LUT with it, or "
+                    "the worst path has no LUT; fixing the worst path alone gains nothing")
+MULTI_CLOCK_NOTE = ("the wall is over all clock domains together: slack is relative to the "
+                    "least slack of any domain")
 _BIT = re.compile(r"^(.*)\[(\d+)\]$")
 
 
@@ -111,6 +116,7 @@ class PathRec:
 class SetupReport:
     paths: list[PathRec]
     header_n: int | None  # the "worst N paths" of the report header
+    clocks: frozenset[str] = frozenset()  # clock names in the "clocked by" of the path ends
 
 
 def _open_text(path: Path) -> IO[str]:
@@ -129,8 +135,11 @@ class _PathBuilder:
         self.end = ""
         self.chain: list[int] = []
         self.arrival = True
+        self.clocks: set[str] = set()
 
     def feed(self, line: str) -> None:
+        if line.startswith(("Startpoint:", "Endpoint")):
+            self.clocks.update(_CLOCKED.findall(line))
         if line.startswith("Startpoint:"):
             self.start = line.split()[1] if len(line.split()) > 1 else ""
         elif line.startswith("Endpoint"):
@@ -167,6 +176,7 @@ def read_setup_report(path: Path, luts: dict[str, int]) -> SetupReport:
     paths: list[PathRec] = []
     header: int | None = None
     cur: _PathBuilder | None = None
+    clocks: set[str] = set()
     with _open_text(path) as fh:
         for line in fh:
             if line.startswith("#Timing report"):
@@ -176,15 +186,19 @@ def read_setup_report(path: Path, luts: dict[str, int]) -> SetupReport:
                 rec = cur.done() if cur else None
                 if rec is not None:
                     paths.append(rec)
+                if cur is not None:
+                    clocks |= cur.clocks
                 cur = _PathBuilder(luts)
             elif cur is not None:
                 cur.feed(line)
     rec = cur.done() if cur else None
     if rec is not None:
         paths.append(rec)
+    if cur is not None:
+        clocks |= cur.clocks
     if not paths:
         raise WallError(f"{path}: no path with a slack line (not a VPR setup timing report?)")
-    return SetupReport(paths, header)
+    return SetupReport(paths, header, frozenset(clocks))
 
 
 # ---------------------------------------------------------------- the HDL words
@@ -421,6 +435,7 @@ class RunWall:
     nolut: dict[int, int]
     wall_paths: dict[int, list[tuple[int, ...]]]
     removal_gain_pct: float | None
+    clocks: int | None
     rel_of_end: dict[str, float]
     connections: dict[int, int] | None = None
     worst_luts: tuple[int, ...] = ()  # the LUTs of the least-slack path
@@ -466,8 +481,14 @@ class RunWall:
             f"gain{x}": {"E": self.h[x], "W": len(self.words[x]), "B": self.brk[x]}
             for x in TIE_XS}
         head["removal_gain_pct"] = self.removal_gain_pct
-        report = {"paths": self.n_paths, "paths_requested": self.paths_requested,
-                  "truncated": self.truncated, "saturated_at": self.saturated}
+        if self.removal_gain_pct == 0.0:
+            head["removal_gain_note"] = REMOVAL_TIE_NOTE
+        report: dict[str, Any] = {
+            "paths": self.n_paths, "paths_requested": self.paths_requested,
+            "truncated": self.truncated, "saturated_at": self.saturated,
+            "clocks": self.clocks, "multi_clock": bool(self.clocks and self.clocks > 1)}
+        if report["multi_clock"]:
+            report["multi_clock_note"] = MULTI_CLOCK_NOTE
         out: dict[str, Any] = {"label": "single run", "wall": wall, "provenance": prov,
                                "ties": ties, "headroom": head, "report": report}
         if self.connections is not None:
@@ -488,7 +509,10 @@ def _distinct_endpoints(paths: Sequence[PathRec], rel: Sequence[float]) -> list[
 
 def _removal_gain(paths: Sequence[PathRec], rel_ns: Sequence[float], cpd: float) -> float | None:
     """Per cent of CPD the design gains if the worst path alone were fixed: the least slack
-    (relative to the worst) of the paths that share no LUT with the worst path."""
+    (relative to the worst) of the paths that share no LUT with the worst path. A path tied with
+    the worst one (equal slack) that shares no LUT gives 0.0, as does a worst path with no LUT
+    (it shares nothing with any path): 0.0 reads "fixing the worst path alone gains nothing",
+    and ``RunWall.record`` adds ``removal_gain_note`` then."""
     worst = set(paths[0].luts)
     rest = [r for p, r in zip(paths, rel_ns, strict=True) if not worst & set(p.luts)]
     return 100.0 * min(rest) / cpd if rest else None
@@ -513,7 +537,8 @@ def measure(report: SetupReport, cpd_ns: float, namer: Namer,
         (report.header_n == VPR_DEFAULT_PATHS and len(paths) >= VPR_DEFAULT_PATHS)
     saturated = [x for x in XS if truncated and rel[-1] <= x + EPS]
     run = RunWall(cpd_ns, len(ends), len(paths), paths_requested, truncated, saturated, h, pw,
-                  d10, {}, {}, {}, {}, "", {}, {}, {}, {}, {}, None, {})
+                  d10, {}, {}, {}, {}, "", {}, {}, {}, {}, {}, None, len(report.clocks) or None,
+                  {})
     run.rel_of_end = {paths[i].end: rel[i] for i in ends}
     _words(run, paths, rel, ends, namer)
     for x in TIE_XS:
@@ -534,7 +559,8 @@ def _words(run: RunWall, paths: Sequence[PathRec], rel: Sequence[float], ends: S
         words = [namer.word(paths[i].end) for i in inside]
         run.words[x] = Counter(w.key for w in words)
         run.cell_words[x] = len({w.cell for w in words})
-        run.mapped[x] = (sum(1 for w in words if w.mapped) / len(words)) if words else None
+        known = namer.nm is not None and bool(words)
+        run.mapped[x] = (sum(1 for w in words if w.mapped) / len(words)) if known else None
         for w in words:
             run.labels.setdefault(w.key, w.label)
     run.worst_word = namer.word(paths[ends[0]].end).key
