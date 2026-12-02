@@ -347,7 +347,8 @@ class EndpointsTrunkTest(FixtureCase):
         blif.write_text(".model t\n.inputs i\n.outputs a\n.names i i1 a\n11 1\n"
                         ".names a i1 b\n11 1\n.latch a q 0\n.subckt mult x=a y=b\n.end\n")
         net = walls.read_netlist(blif)
-        self.assertEqual(net.fanout, {"a": 4, "b": 1})  # b, the latch, the subckt, the output; b: the subckt
+        # a: read by b, the latch, the subckt and the output; b: read by the subckt
+        self.assertEqual(net.fanout, {"a": 4, "b": 1})
 
 
 class ConnectionTest(unittest.TestCase):
