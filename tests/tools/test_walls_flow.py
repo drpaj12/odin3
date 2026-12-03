@@ -191,9 +191,33 @@ class Runs(unittest.TestCase):
         self.assertEqual(summary["walls"]["report"]["truncated"], False)
         out = self.tmp / "out" / "walls"
         self.assertTrue((out / "walls.tsv").is_file())
+        self.assert_endpoints_and_trunk(out, summary["walls"])
         self.assertNotIn("/home" + "/", (out / "walls.json").read_text())
         rpt = (self.tmp / "out" / "vpr" / "run" / "report_timing.setup.rpt").read_text()
         self.assertEqual(rpt.splitlines()[0].split()[4], str(wall["endpoints"]))
+
+    def assert_endpoints_and_trunk(self, out: Path, rec: dict[str, object]) -> None:
+        """endpoints.tsv and trunk.tsv exist and agree with walls.tsv and the summary."""
+        rows = [ln.split("\t") for ln in (out / "endpoints.tsv").read_text().splitlines()]
+        col = {h: i for i, h in enumerate(rows[0])}
+        wall, ties = rec["wall"], rec["ties"]
+        assert isinstance(wall, dict) and isinstance(ties, dict)
+        self.assertEqual(len(rows) - 1, wall["h10"])
+        for x in (1, 2, 5, 10):
+            self.assertEqual(sum(r[col[f"in{x}"]] == "1" for r in rows[1:]), wall[f"h{x}"])
+        count: dict[str, int] = {}
+        for r in rows[1:]:
+            if r[col["in5"]] == "1":
+                count[r[col["word"]]] = count.get(r[col["word"]], 0) + 1
+        tsv = [ln.split("\t") for ln in (out / "walls.tsv").read_text().splitlines()[1:]]
+        self.assertEqual(count, {r[0]: int(r[3]) for r in tsv if int(r[3])})
+        trunk = [ln.split("\t") for ln in (out / "trunk.tsv").read_text().splitlines()]
+        self.assertEqual(trunk[0], list(walls.TRUNK_HEADER))
+        first = next(r for r in trunk[1:] if r[0] == "5" and r[1] == "1")
+        self.assertAlmostEqual(float(first[6]), ties["trunk5"], places=3)
+        self.assertEqual(ties["trunk5_luts"][0]["atom"], first[2])
+        cut = sum(r[8] == "1" for r in trunk[1:] if r[0] == "5")
+        self.assertLessEqual(cut, ties["break5"])  # the file keeps the top 20 LUTs only
 
     def test_two_seeds(self) -> None:
         code, err = self.go("--walls", "--walls-seeds", "2")

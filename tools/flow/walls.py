@@ -72,16 +72,28 @@ class Netlist:
     luts: list[str] = field(default_factory=list)  # output names, sorted
     index: dict[str, int] = field(default_factory=dict)
     inputs: dict[str, list[str]] = field(default_factory=dict)  # LUT output -> input nets
+    fanout: dict[str, int] = field(default_factory=dict)  # LUT output -> lines that read the net
 
 
 def read_netlist(blif: Path) -> Netlist:
     text = blif.read_text(errors="replace").replace("\\\n", " ")
     gates: dict[str, list[str]] = {}
+    reads: Counter[str] = Counter()  # nets read per line (a net read twice by a line counts once)
     for line in text.splitlines():
         words = line.split()
-        if len(words) >= 4 and words[0] == ".names":
-            gates[words[-1]] = words[1:-1]
-    net = Netlist(luts=sorted(gates), inputs=gates)
+        if not words:
+            continue
+        if words[0] == ".names" and len(words) >= 2:
+            if len(words) >= 4:
+                gates[words[-1]] = words[1:-1]
+            reads.update(set(words[1:-1]))
+        elif words[0] == ".latch" and len(words) >= 2:
+            reads[words[1]] += 1
+        elif words[0] in (".subckt", ".gate"):
+            reads.update({w.partition("=")[2] for w in words[2:] if "=" in w})
+        elif words[0] == ".outputs":
+            reads.update(set(words[1:]))
+    net = Netlist(luts=sorted(gates), inputs=gates, fanout={o: reads[o] for o in gates})
     net.index = {name: i for i, name in enumerate(net.luts)}
     return net
 
@@ -361,10 +373,19 @@ def min_vertex_cut(paths: Sequence[Sequence[int]]) -> tuple[int, int, int]:
     super sink; every LUT is split into in and out with capacity 1. The maximum flow is the
     fewest LUTs whose removal cuts every start-to-end connection (Menger). Paths with no LUT
     cannot be cut by a LUT: they are counted, not cut."""
+    size, nolut, n, _ = min_vertex_cut_members(paths)
+    return size, nolut, n
+
+
+def min_vertex_cut_members(paths: Sequence[Sequence[int]]
+                           ) -> tuple[int, int, int, frozenset[int]]:
+    """``min_vertex_cut`` plus the LUTs of one minimum cut: the cut nearest the sources (a LUT
+    whose in node the source reaches in the residual graph and whose out node it does not).
+    Several minimum cuts can exist; this one is fixed by the rule, not by chance."""
     nolut = sum(1 for p in paths if not p)
     kept = [p for p in paths if p]
     if not kept:
-        return 0, nolut, 0
+        return 0, nolut, 0, frozenset()
     ids: dict[int, int] = {}
     for p in kept:
         for lut in p:
@@ -385,7 +406,11 @@ def min_vertex_cut(paths: Sequence[Sequence[int]]) -> tuple[int, int, int]:
         graph.add(source, 2 * j, INF)
     for j in sorted(ends):
         graph.add(2 * j + 1, sink, INF)
-    return graph.maxflow(source, sink), nolut, n
+    size = graph.maxflow(source, sink)
+    reach = graph._levels(source)
+    by_id = {j: lut for lut, j in ids.items()}
+    cut = frozenset(by_id[j] for j in range(n) if reach[2 * j] >= 0 > reach[2 * j + 1])
+    return size, nolut, n, cut
 
 
 def greedy_cut(paths: Iterable[Sequence[int]]) -> int:
@@ -409,6 +434,21 @@ def trunk_share(paths: Iterable[Sequence[int]]) -> float | None:
 
 
 # ---------------------------------------------------------------- one run
+
+
+@dataclass(frozen=True)
+class EndpointRec:
+    """One wall endpoint (relative slack at most ``WINDOW`` % of CPD): its worst path."""
+
+    atom: str
+    pad: bool
+    rel_pct: float
+    slack_ns: float
+    word: str
+    label: str
+    prov: str
+    where: str
+    path_index: int  # position of the worst path in the report (0 is the first path printed)
 
 
 @dataclass
@@ -439,6 +479,8 @@ class RunWall:
     rel_of_end: dict[str, float]
     connections: dict[int, int] | None = None
     worst_luts: tuple[int, ...] = ()  # the LUTs of the least-slack path
+    endpoint_recs: list[EndpointRec] = field(default_factory=list)  # worst first
+    cut_luts: dict[int, frozenset[int]] = field(default_factory=dict)  # x -> LUTs of the cut
 
     @property
     def klass(self) -> str:
@@ -545,10 +587,28 @@ def measure(report: SetupReport, cpd_ns: float, namer: Namer,
         wall = [p.luts for p, r in zip(paths, rel, strict=True) if r <= x + EPS]
         run.wall_paths[x] = wall
         run.trunk[x] = trunk_share(wall)
-        run.brk[x], run.nolut[x], _ = min_vertex_cut(wall)
+        run.brk[x], run.nolut[x], _, run.cut_luts[x] = min_vertex_cut_members(wall)
     run.removal_gain_pct = _removal_gain(paths, rel_ns, cpd_ns)
     run.worst_luts = paths[0].luts
+    run.endpoint_recs = _endpoint_recs(paths, rel, ends, order, namer)
     return run
+
+
+def _endpoint_recs(paths: Sequence[PathRec], rel: Sequence[float], ends: Sequence[int],
+                   order: Sequence[int], namer: Namer) -> list[EndpointRec]:
+    """The wall endpoints (within ``WINDOW`` % of CPD), worst first, with their word (the same
+    ``Namer.word`` the word counts use), provenance name and the position of the worst path in
+    the report. ``order`` maps a sorted path index to its position in the report."""
+    out: list[EndpointRec] = []
+    for i in ends:
+        if rel[i] > WINDOW + EPS:
+            break
+        atom, pad = endpoint_atom(paths[i].end)
+        word = namer.word(paths[i].end)
+        prov, where = namer.lut_name(atom)
+        out.append(EndpointRec(atom, pad, rel[i], paths[i].slack, word.key, word.label, prov,
+                               where, order[i]))
+    return out
 
 
 def _words(run: RunWall, paths: Sequence[PathRec], rel: Sequence[float], ends: Sequence[int],
@@ -637,3 +697,58 @@ def words_rows(run: RunWall) -> list[tuple[str, ...]]:
     order = sorted(keys, key=lambda k: (-run.words[5][k], -run.words[10][k], k))
     return [(k, run.labels.get(k, k), str(run.words[2][k]), str(run.words[5][k]),
              str(run.words[10][k]), str(len(run.luts_of_word5.get(k, ())))) for k in order]
+
+
+# ---------------------------------------------------------------- the endpoints and trunk files
+
+
+ENDPOINTS_HEADER = ("endpoint", "pad", "rel_slack_pct", "slack_ns", "word", "label", "prov_name",
+                    "file_line", "in1", "in2", "in5", "in10", "worst_path")
+
+
+def endpoints_rows(run: RunWall) -> list[tuple[str, ...]]:
+    """One row per wall endpoint (relative slack at most 10 % of CPD), worst first. ``word`` and
+    ``label`` are those of ``walls.tsv``; ``in1`` .. ``in10`` say whether the endpoint is inside
+    that margin; ``worst_path`` is the 0-based position of its worst path in the setup report."""
+    rows: list[tuple[str, ...]] = []
+    for e in run.endpoint_recs:
+        flags = ["1" if e.rel_pct <= x + EPS else "0" for x in XS]
+        rows.append((e.atom, "1" if e.pad else "0", f"{e.rel_pct:.4f}", f"{e.slack_ns:.4f}",
+                     e.word, e.label, e.prov, e.where, *flags, str(e.path_index)))
+    return rows
+
+
+TRUNK_HEADER = ("x", "rank", "atom", "prov_name", "file_line", "paths_through", "share",
+                "fanout", "in_min_cut")
+TRUNK_TOP = 20
+
+
+def trunk_rows(run: RunWall, net: Netlist, namer: Namer, top: int = TRUNK_TOP
+               ) -> dict[int, list[tuple[str, ...]]]:
+    """For x in ``TIE_XS`` the LUTs of the wall paths, most paths through them first (ties by
+    atom name), at most ``top``. ``share`` is paths through the LUT over the wall paths that have
+    a LUT, so the first row's share is the trunk share T(x). ``fanout`` counts the lines of the
+    mapped BLIF that read the LUT output; ``in_min_cut`` is 1 for a LUT of the minimum cut of
+    ``min_vertex_cut_members``."""
+    out: dict[int, list[tuple[str, ...]]] = {}
+    for x in TIE_XS:
+        sets = [set(p) for p in run.wall_paths[x] if p]
+        count = Counter(i for s in sets for i in s)
+        ranked = sorted(count, key=lambda i: (-count[i], net.luts[i]))[:top]
+        rows: list[tuple[str, ...]] = []
+        for rank, i in enumerate(ranked, 1):
+            atom = net.luts[i]
+            prov, where = namer.lut_name(atom)
+            rows.append((str(x), str(rank), atom, prov, where, str(count[i]),
+                         f"{count[i] / len(sets):.4f}", str(net.fanout.get(atom, 0)),
+                         "1" if i in run.cut_luts[x] else "0"))
+        out[x] = rows
+    return out
+
+
+def trunk_summary(rows: dict[int, list[tuple[str, ...]]], top: int = 3
+                  ) -> dict[str, list[dict[str, Any]]]:
+    """``trunk2_luts`` and ``trunk5_luts`` of the summary: the first ``top`` LUTs of each."""
+    return {f"trunk{x}_luts": [{"atom": r[2], "name": r[3], "file_line": r[4],
+                                "share": float(r[6])} for r in rows[x][:top]]
+            for x in TIE_XS}

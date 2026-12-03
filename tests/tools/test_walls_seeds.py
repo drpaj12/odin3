@@ -204,6 +204,30 @@ class FlowFilesTest(FixtureCase):
         self.assertEqual(lines[0].split("\t"), list(walls.WORDS_HEADER))
         self.assertEqual(lines[1].split("\t")[0], "reg:reg")
         self.assertFalse((wdir / "luts.tsv").exists())
+        self.assertIn("walls/endpoints.tsv", rec["files"])
+        self.assertIn("walls/trunk.tsv", rec["files"])
+        ends = [ln.split("\t") for ln in (wdir / "endpoints.tsv").read_text().splitlines()]
+        self.assertEqual(ends[0], list(walls.ENDPOINTS_HEADER))
+        self.assertEqual(len(ends) - 1, rec["wall"]["h10"])
+        col = {h: i for i, h in enumerate(ends[0])}
+        self.assertEqual(sum(r[col["in5"]] == "1" for r in ends[1:]), rec["wall"]["h5"])
+        by_word: dict[str, int] = {}
+        for r in ends[1:]:
+            if r[col["in5"]] == "1":
+                by_word[r[col["word"]]] = by_word.get(r[col["word"]], 0) + 1
+        tsv = [ln.split("\t") for ln in (wdir / "walls.tsv").read_text().splitlines()[1:]]
+        self.assertEqual(by_word, {r[0]: int(r[3]) for r in tsv if int(r[3])})
+        trunk = [ln.split("\t") for ln in (wdir / "trunk.tsv").read_text().splitlines()]
+        self.assertEqual(trunk[0], list(walls.TRUNK_HEADER))
+        top5 = next(r for r in trunk[1:] if r[0] == "5" and r[1] == "1")
+        self.assertAlmostEqual(float(top5[6]), rec["ties"]["trunk5"], places=3)
+        self.assertEqual(sum(r[8] == "1" for r in trunk[1:] if r[0] == "5"), rec["ties"]["break5"])
+        self.assertEqual(rec["ties"]["trunk5_luts"][0]["atom"], top5[2])
+        self.assertEqual(len(rec["ties"]["trunk2_luts"]), 3)
+        self.assertEqual(json.loads((wdir / "walls.json").read_text())["ties"]["trunk5_luts"],
+                         rec["ties"]["trunk5_luts"])
+        self.assertEqual(walls_flow.summary_of(rec)["ties"]["trunk2_luts"],
+                         rec["ties"]["trunk2_luts"])
 
     def test_twelve_runs_write_the_lut_file(self) -> None:
         runs = [make_run_dir(self.tmp, f"s{k}", 10.0 + 0.1 * k, 1.0 + k) for k in range(12)]

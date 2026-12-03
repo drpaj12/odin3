@@ -14,6 +14,11 @@ PR numbers are GitHub pull requests; the phase checklists in `docs/PHASE*.md` ho
   `--walls-seed-width fixed|search` routes seeds 2..N at seed 1's channel width or lets each search. Seeds that do not route are recorded
   in `failed_seeds`; multi-clock designs are flagged. New modules `tools/flow/walls.py`, `walls_seeds.py`, `walls_flow.py`. Docs
   `docs/user/slack-walls.md`. Tests: `tests/tools/test_walls.py`, `test_walls_seeds.py`, `test_walls_flow.py`.
+- Per-endpoint words and trunk LUTs for `odin3-flow --walls` (additive; python only, no C change). `walls/endpoints.tsv` lists every wall
+  endpoint within 10 % of CPD with its relative slack, HDL word, provenance name, `file:line`, margin flags and the position of its worst
+  path; `walls/trunk.tsv` ranks the LUTs on the wall paths at 2 and 5 % by paths through them, with provenance, fan-out and whether each is
+  in the exact minimum cut. `summary.json` gets `walls.ties.trunk2_luts` and `trunk5_luts` (top 3); existing keys are unchanged. Both work
+  from one routed run (no extra seeds). Tests in `tests/tools/test_walls.py`, `test_walls_seeds.py`, `test_walls_flow.py`.
 - Timing hints and a two-pass flow (additive; with no hint file nothing changes and the output is byte for byte what it was; ABI stays 7).
   The new pass `read_hints <file>` and the project key `timing_hints <file>` load a plain-text hint file (routed slack per word cell,
   keyed by the provenance record ID `uid`; arrival and required times per named net) into a side table. The `abc` pass uses it: required
